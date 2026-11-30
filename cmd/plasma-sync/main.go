@@ -1,0 +1,84 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/plasma-media/plasma-sync/internal/config"
+	"github.com/plasma-media/plasma-sync/internal/logging"
+	"github.com/plasma-media/plasma-sync/internal/server"
+	"github.com/plasma-media/plasma-sync/internal/storage"
+)
+
+var version = "dev"
+
+func main() {
+	logger := logging.New(os.Stderr, os.Environ())
+	if err := run(); err != nil {
+		logger.Error("plasma-sync stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	c, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if len(os.Args) > 1 {
+		if len(os.Args) != 2 || os.Args[1] != "healthcheck" {
+			return fmt.Errorf("usage: plasma-sync [healthcheck]")
+		}
+		return healthcheck(c.Addr)
+	}
+	logger := logging.New(os.Stderr, os.Environ())
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	db, err := storage.Open(ctx, c.DataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	ln, err := net.Listen("tcp", c.Addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	defer func() { _ = ln.Close() }()
+	logger.Info("plasma-sync listening", "addr", ln.Addr().String(), "version", version)
+	if err := server.Serve(ctx, server.New(c.Addr, server.Handler(db, version), logger), ln); err != nil {
+		return err
+	}
+	logger.Info("plasma-sync shutdown complete")
+	return nil
+}
+
+func healthcheck(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if host == "" || host == "0.0.0.0" {
+		host = "127.0.0.1"
+	}
+	if host == "::" {
+		host = "::1"
+	}
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	if err != nil {
+		return fmt.Errorf("healthcheck request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
