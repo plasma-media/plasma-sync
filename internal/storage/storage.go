@@ -3,6 +3,7 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"embed"
 	"fmt"
@@ -61,7 +62,7 @@ func Open(ctx context.Context, dir string) (*sql.DB, error) {
 	return db, nil
 }
 
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 func migrate(ctx context.Context, db *sql.DB, dir string) error {
 	var version int
@@ -71,22 +72,15 @@ func migrate(ctx context.Context, db *sql.DB, dir string) error {
 	if version > SchemaVersion {
 		return fmt.Errorf("database schema version %d is newer than supported version %d", version, SchemaVersion)
 	}
-	files := []string{"001_meta.sql", "002_sync.sql"}
+	files := []string{"001_meta.sql", "002_sync.sql", "003_packet_sequence.sql"}
 	for version < SchemaVersion {
 		next := version + 1
 		if err := os.MkdirAll(filepath.Join(dir, "backups"), 0700); err != nil {
 			return err
 		}
 		// Unique names preserve earlier recovery points after an interrupted migration.
-		f, err := os.CreateTemp(filepath.Join(dir, "backups"), fmt.Sprintf("pre-v%d-*.db", next))
-		if err != nil {
-			return err
-		}
-		path := f.Name()
-		if err := f.Close(); err != nil {
-			return err
-		}
-		if err := backupReserved(ctx, db, path); err != nil {
+		path := filepath.Join(dir, "backups", fmt.Sprintf("pre-v%d-%s.db", next, rand.Text()))
+		if err := Backup(ctx, db, path); err != nil {
 			return fmt.Errorf("pre-migration backup: %w", err)
 		}
 		script, err := migrations.ReadFile("migrations/" + files[version])

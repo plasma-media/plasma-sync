@@ -14,8 +14,9 @@ import (
 )
 
 var (
-	ErrConflict = errors.New("storage conflict")
-	ErrNotFound = errors.New("storage object not found")
+	ErrConflict          = errors.New("storage conflict")
+	ErrNotFound          = errors.New("storage object not found")
+	ErrBootstrapRequired = fmt.Errorf("bootstrap required: %w", ErrConflict)
 )
 
 type Repository struct{ db *sql.DB }
@@ -223,7 +224,8 @@ func nextRevision(ctx context.Context, tx *sql.Tx) (int64, error) {
 }
 
 // Commit publishes a staging atomically. expected=0 means create only if empty.
-// Retrying an already committed staging returns its original publication revision.
+// Only an exact retry of the current publication bypasses expected revision.
+// It returns the current cut revision, including packets appended since publication.
 func (r *Repository) Commit(ctx context.Context, id string, expected int64, blockCount int, at int64) (int64, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -231,8 +233,15 @@ func (r *Repository) Commit(ctx context.Context, id string, expected int64, bloc
 	}
 	defer tx.Rollback()
 	var rev int64
-	err = tx.QueryRowContext(ctx, "SELECT revision FROM generations WHERE staging=?", id).Scan(&rev)
+	var committedBlocks int
+	var currentStaging string
+	err = tx.QueryRowContext(ctx, "SELECT g.block_count, head.staging, CAST(m.value AS INTEGER) FROM generations g JOIN meta h ON h.key='head' JOIN generations head ON head.id=h.value JOIN meta m ON m.key='revision' WHERE g.staging=?", id).Scan(&committedBlocks, &currentStaging, &rev)
 	if err == nil {
+		// The staging and its blocks are immutable after publication; both parts
+		// of the canonical descriptor {staging,blocks} must match the current head.
+		if currentStaging != id || committedBlocks != blockCount {
+			return 0, ErrConflict
+		}
 		return rev, tx.Commit()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -289,13 +298,26 @@ type Packet struct {
 }
 
 // AppendPacket acknowledges only after durable commit. Duplicate identical bytes
-// return the original sequence without advancing revision, even after a head change.
+// return the original sequence without advancing revision in the current generation.
 func (r *Repository) AppendPacket(ctx context.Context, p Packet) (int64, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	var head string
+	err = tx.QueryRowContext(ctx, "SELECT value FROM meta WHERE key='head'").Scan(&head)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	if head != p.Generation {
+		// 22-sync-contract.md:135 and plasma-sync-server.md:89:
+		// old generations require bootstrap, including retries after lost ACK.
+		return 0, ErrBootstrapRequired
+	}
 	var seq int64
 	var body []byte
 	err = tx.QueryRowContext(ctx, "SELECT seq,body FROM packets WHERE generation=? AND object_id=?", p.Generation, p.ObjectID).Scan(&seq, &body)
@@ -308,30 +330,15 @@ func (r *Repository) AppendPacket(ctx context.Context, p Packet) (int64, error) 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
-	var head string
-	err = tx.QueryRowContext(ctx, "SELECT value FROM meta WHERE key='head'").Scan(&head)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNotFound
-	}
-	if err != nil {
-		return 0, err
-	}
-	if head != p.Generation {
-		return 0, ErrConflict
-	}
 	rev, err := nextRevision(ctx, tx)
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, "INSERT INTO packets(generation,object_id,device,body,created_at,revision) VALUES(?,?,?,?,?,?)", p.Generation, p.ObjectID, p.Device, p.Body, p.CreatedAt, rev)
+	_, err = tx.ExecContext(ctx, "INSERT INTO packets(seq,generation,object_id,device,body,created_at,revision) VALUES(?,?,?,?,?,?,?)", rev, p.Generation, p.ObjectID, p.Device, p.Body, p.CreatedAt, rev)
 	if err != nil {
 		return 0, err
 	}
-	seq, err = res.LastInsertId()
-	if err != nil {
-		return 0, err
-	}
-	return seq, tx.Commit()
+	return rev, tx.Commit()
 }
 
 // Packets reads one generation bounded by an inspected revision and sequence cursor.

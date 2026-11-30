@@ -159,10 +159,8 @@ func TestPublicationPacketsAndCleanup(t *testing.T) {
 	if rev != 3 {
 		t.Fatal(rev)
 	}
-	original, err := r.Commit(testCtx, "stage", 0, 1, 5)
-	must(t, err)
-	if original != 1 {
-		t.Fatal(original)
+	if _, err := r.Commit(testCtx, "stage", 0, 1, 5); !errors.Is(err, ErrConflict) {
+		t.Fatal("non-head retry accepted", err)
 	}
 	if err := r.PutBlock(testCtx, "stage", 0, []byte("mutate")); !errors.Is(err, ErrConflict) {
 		t.Fatal("committed block mutable", err)
@@ -286,7 +284,7 @@ func TestUpgradeBackupAndReopen(t *testing.T) {
 	must(t, db.Close())
 	after, err := filepath.Glob(filepath.Join(dir, "backups", "*.db"))
 	must(t, err)
-	if len(after) != 1 {
+	if len(after) != 2 {
 		t.Fatal("reopen migrated again", after)
 	}
 }

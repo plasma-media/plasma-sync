@@ -52,11 +52,14 @@ ULA); для доменных имён используйте HTTPS. Прове�
   затем соединения закрываются. Compose даёт процессу 20 с до SIGKILL.
 - `/data/plasma-sync.db`: SQLite без CGO, WAL, synchronous=FULL,
   foreign_keys=ON, busy_timeout=5000, одно соединение.
-- Встроенные миграции 001–002 создают meta, devices, stagings, blocks,
-  generations и packets; текущая `user_version=2`. Перед каждым шагом создаётся
+- Встроенные миграции 001–003 создают meta, devices, stagings, blocks,
+  generations и packets; текущая `user_version=3`, seq пакета равен revision записи.
+  Перед каждым шагом создаётся
   согласованная копия `backups/pre-v<N>-<unique>.db`; при ошибке копирования
   миграция не выполняется. Повторный запуск сохраняет данные; более новая схема
-  отклоняется. PRAGMA восстанавливаются при замене соединения.
+  отклоняется. Копия пишется во временный файл, синхронизируется и атомарно
+  публикуется через Linux renameat2(RENAME_NOREPLACE), затем синхронизируется каталог.
+  PRAGMA восстанавливаются при замене соединения.
 - Репозиторий хранит только bcrypt-хеш пароля (cost ≥12) в `meta.password_hash`
   и SHA-256 токенов в devices; таблицы кодов подключения нет. Вход реализуется в S4.
 - Незакоммиченные staging старше 7 суток удаляются при старте и каждый час.
@@ -84,7 +87,8 @@ HTTP proxy из окружения и завершается ненулевым 
 
 Go **1.27.4** ([стабильный релиз](https://go.dev/dl/?mode=json), проверено 2026-12-01)
 закреплён в go.mod, Dockerfile и CI. Прямые зависимости —
-`modernc.org/sqlite v1.63.0` и `golang.org/x/crypto v0.50.0` (bcrypt);
+`modernc.org/sqlite v1.63.0`, `golang.org/x/crypto v0.50.0` (bcrypt)
+и `golang.org/x/sys v0.49.0` (атомарная публикация backup на Linux);
 транзитивные зависимости зафиксированы в go.mod/go.sum. Actions закреплены полными SHA.
 
 ```sh
