@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -58,6 +59,17 @@ func run() error {
 	if _, err := repo.CleanupStaging(ctx, time.Now()); err != nil {
 		return err
 	}
+	auth := server.TokenAuthenticator{Repo: repo}
+	handler := server.Handler(server.Dependencies{
+		DB:      db,
+		Repo:    repo,
+		Auth:    auth,
+		Version: version,
+		Limits:  server.DefaultLimits(c.MaxStorageBytes),
+		Quota:   server.NewQuota(filepath.Join(c.DataDir, "plasma-sync.db"), c.MaxStorageBytes),
+		Watch:   server.NewWatcher(),
+		Logger:  logger,
+	})
 	go func() {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
@@ -78,7 +90,7 @@ func run() error {
 	}
 	defer func() { _ = ln.Close() }()
 	logger.Info("plasma-sync listening", "addr", ln.Addr().String(), "version", version)
-	if err := server.Serve(ctx, server.New(c.Addr, server.Handler(db, version), logger), ln); err != nil {
+	if err := server.Serve(ctx, server.New(c.Addr, handler, logger), ln); err != nil {
 		return err
 	}
 	logger.Info("plasma-sync shutdown complete")

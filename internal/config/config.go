@@ -11,14 +11,42 @@ import (
 )
 
 type Config struct {
-	Addr       string
-	DataDir    string
-	PublicURL  string
-	TrustProxy bool
+	Addr            string
+	DataDir         string
+	PublicURL       string
+	TrustProxy      bool
+	MaxStorageBytes int64
+}
+
+// DefaultMaxStorageBytes is the §3.4 default for the whole database.
+const DefaultMaxStorageBytes int64 = 1 << 30
+
+// parseStorageBytes accepts plain bytes or IEC units (KiB, MiB, GiB, TiB).
+func parseStorageBytes(v string) (int64, error) {
+	for _, unit := range []struct {
+		suffix string
+		mult   int64
+	}{{"TiB", 1 << 40}, {"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10}} {
+		if strings.HasSuffix(v, unit.suffix) {
+			n, err := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(v, unit.suffix)), 10, 64)
+			if err != nil || n < 1 {
+				return 0, fmt.Errorf("invalid size")
+			}
+			if n > (1<<63-1)/unit.mult {
+				return 0, fmt.Errorf("size overflows")
+			}
+			return n * unit.mult, nil
+		}
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("invalid size")
+	}
+	return n, nil
 }
 
 func Load(getenv func(string) string) (Config, error) {
-	c := Config{Addr: ":8080", DataDir: "/data"}
+	c := Config{Addr: ":8080", DataDir: "/data", MaxStorageBytes: DefaultMaxStorageBytes}
 	if v := getenv("PLASMA_SYNC_ADDR"); v != "" {
 		c.Addr = v
 	}
@@ -60,6 +88,13 @@ func Load(getenv func(string) string) (Config, error) {
 			return c, fmt.Errorf("PLASMA_SYNC_TRUST_PROXY must be true or false")
 		}
 		c.TrustProxy = v == "true"
+	}
+	if v := getenv("PLASMA_SYNC_MAX_STORAGE"); v != "" {
+		n, err := parseStorageBytes(v)
+		if err != nil {
+			return c, fmt.Errorf("PLASMA_SYNC_MAX_STORAGE must be a size in bytes or KiB, MiB, GiB, TiB")
+		}
+		c.MaxStorageBytes = n
 	}
 	return c, nil
 }

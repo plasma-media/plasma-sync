@@ -1,8 +1,10 @@
 # Plasma Sync
 
 Self-hosted сервер синхронизации Plasma TV на Go и SQLite. **В разработке**:
-сейчас доступны каркас S1 и хранилище S2, один набор данных на сервер. API синхронизации и вход
-ещё не реализованы. Лицензия — [GPL-3.0](LICENSE).
+доступны каркас S1, хранилище S2 и HTTP API данных S3 (один набор данных на
+сервер). Вход по паролю и токены устройств (S4) ещё не реализованы: данные
+эндпоинты отвечают 401, пока в БД нет устройств. Лицензия —
+[GPL-3.0](LICENSE).
 
 ## Запуск
 
@@ -30,6 +32,7 @@ Compose собирает локальный образ, сохраняет БД 
 | `PLASMA_SYNC_DATA_DIR` | `/data` | Существующий абсолютный путь к доступному для записи каталогу |
 | `PLASMA_SYNC_PUBLIC_URL` | пусто | Необязательный внешний HTTP(S) origin без credentials, пути, query и fragment |
 | `PLASMA_SYNC_TRUST_PROXY` | `false` | Строго `true`/`false`; заготовка для будущих обработчиков за доверенным прокси |
+| `PLASMA_SYNC_MAX_STORAGE` | `1GiB` | Предел объёма файлов БД (байты или `KiB`/`MiB`/`GiB`/`TiB`); запись сверх → `507 storage_full`, чтение работает |
 
 Для `PUBLIC_URL` HTTP допускается только с буквальным частным IP (RFC 1918 / IPv6
 ULA); для доменных имён используйте HTTPS. Проверка адресов ТВ остаётся задачей
@@ -44,9 +47,23 @@ ULA); для доменных имён используйте HTTPS. Прове�
 ## HTTP и хранение
 
 - `GET /healthz` → `200 {"status":"ok"}`, при недоступности БД — 503.
-- `GET /v1/info` → `{"name":"plasma-sync","version":"dev","protocol":1}`.
+- `GET /v1/info` → `{"server":"plasma-sync","version":"dev","protocols":[1],"serverId":"…","limits":{…}}`.
   Версию можно задать при сборке через Docker `--build-arg VERSION=...`.
-- Лимит тела запроса — 1 MiB, превышение → 413, включая chunked-тела.
+- API данных v1 (токен устройства обязателен, `Authorization: Bearer`):
+  `GET /v1/dataset`, `GET /v1/dataset/changes?since=&timeout=` (long-poll),
+  `POST /v1/stagings`, `PUT /v1/stagings/{s}/blocks/{i}`,
+  `GET /v1/stagings/{s}/blocks/{i}`, `POST /v1/dataset/head`,
+  `PUT /v1/generations/{g}/packets/{id}`, `GET /v1/generations/{g}/packets`,
+  `DELETE /v1/dataset?confirm=<serverId>`. Ошибки — `application/problem+json`
+  (RFC 9457) с машинным полем `code`, включая автоматические 404/405.
+  Клиент шлёт `Plasma-Sync-Protocol: 1`; иные версии — `400 protocol_unsupported`.
+  Запись пакета требует `id` = SHA-256 тела и заголовок
+  `Content-Digest: sha-256=:…:`; для блоков digest проверяется при наличии.
+  `POST /v1/login` и `/v1/devices` появятся в S4.
+- Лимит тела запроса — 1 MiB (пакет), блок — 256 KiB, JSON-тела — 16 KiB,
+  страница пакетов — 64 пакета / 4 MiB; превышение → 413. На токен —
+  10 запросов/с и 4 одновременных запроса (long-poll держит один),
+  один long-poll; превышение → 429 с `Retry-After`.
 - Таймауты: заголовки 5 с, чтение 15 с, запись 30 с, idle 60 с.
 - SIGINT/SIGTERM прекращают приём соединений и дают активным запросам до 15 с;
   затем соединения закрываются. Compose даёт процессу 20 с до SIGKILL.
