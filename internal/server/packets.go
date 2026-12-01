@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,8 +107,19 @@ func (a *api) putPacket(w http.ResponseWriter, r *http.Request, ctx context.Cont
 		writeProblem(w, http.StatusBadRequest, CodeInvalid, "packet generation must match the path")
 		return
 	}
-	// The id is the client's sha-256 derivation (§3.2): opaque to the server,
-	// so a repeated id with other bytes becomes an object conflict below.
+	// §3.2 defines the id as the hex sha-256 of the body, and §22 requires
+	// the server to check object identity before storing (review finding).
+	sum := sha256.Sum256(body)
+	if hex.EncodeToString(sum[:]) != objectID {
+		writeProblem(w, http.StatusBadRequest, CodeInvalid, "packet id must be the sha-256 of the body")
+		return
+	}
+	// §3.1 requires Content-Digest on packets and the check happens before
+	// the write (review finding).
+	if r.Header.Get("Content-Digest") == "" {
+		writeProblem(w, http.StatusBadRequest, CodeInvalid, "Content-Digest: sha-256=:…: is required")
+		return
+	}
 	if err := verifyDigest(r.Header.Get("Content-Digest"), body); err != nil {
 		writeProblem(w, http.StatusBadRequest, CodeInvalid, "Content-Digest does not match the body")
 		return
@@ -132,7 +144,17 @@ func (a *api) putPacket(w http.ResponseWriter, r *http.Request, ctx context.Cont
 		a.writeDatasetProblem(ctx, w, http.StatusConflict, CodeBootstrapRequired, "the generation is not the current head; reconcile first")
 		return
 	}
-	if a.dep.Quota.exceeded() {
+	// An exact byte-identical retry adds nothing and must keep succeeding
+	// after the quota is exhausted (§3.2 idempotency; review finding); only
+	// new bytes need budget.
+	identical := false
+	if existing, perr := a.dep.Repo.Packet(ctx, generation, objectID); perr == nil {
+		identical = bytes.Equal(existing.Body, body)
+	} else if !errors.Is(perr, storage.ErrNotFound) {
+		a.internal(w, r, perr)
+		return
+	}
+	if !identical && a.dep.Quota.exceeded() {
 		a.writeDatasetProblem(ctx, w, http.StatusInsufficientStorage, CodeStorageFull, "the server storage quota is exhausted")
 		return
 	}

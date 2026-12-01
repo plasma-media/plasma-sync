@@ -58,7 +58,7 @@ func TestLongPollWakesOnPublication(t *testing.T) {
 	out := pollAsync(h, "/v1/dataset/changes?since=1&timeout=10", "pss-two")
 	time.Sleep(100 * time.Millisecond)
 	p := packetBody("g1", "gen1", `,"wake":2`)
-	if r := do(h, "PUT", "/v1/generations/gen1/packets/"+packetID(p), "pss-two", p); r.status != http.StatusCreated {
+	if r := putPacket(h, "pss-two", "gen1", p); r.status != http.StatusCreated {
 		t.Fatalf("packet: %d", r.status)
 	}
 	got := await(t, out, 2*time.Second)
@@ -86,9 +86,9 @@ func TestLongPollCancelOnDisconnect(t *testing.T) {
 	r := httptest.NewRequest("GET", "/v1/dataset/changes?since=0&timeout=30", nil)
 	r = r.WithContext(ctx)
 	r.Header.Set("Authorization", "Bearer pss-one")
+	w := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() {
-		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		close(done)
 	}()
@@ -99,22 +99,34 @@ func TestLongPollCancelOnDisconnect(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("cancelled connection kept the long poll")
 	}
+	if w.Body.Len() != 0 {
+		t.Fatalf("disconnect wrote a response: %q", w.Body.String())
+	}
 }
 
 // Revoking the device ends its in-flight long poll through the authenticator
-// context, and the next request learns 401 revoked (§4.2: отзыв закрывает
-// long-poll).
+// context and answers 401 revoked while the connection is still open (§4.2:
+// отзыв закрывает long-poll; review finding: the answer must be defined, not
+// an empty 200). The production push belongs to S4's revocation endpoint;
+// this test drives the same interface its authenticator will implement.
 func TestLongPollRevocationCancels(t *testing.T) {
 	h, _, auth := openAPI(t, nil)
 	out := pollAsync(h, "/v1/dataset/changes?since=0&timeout=30", "pss-one")
 	time.Sleep(100 * time.Millisecond)
 	auth.revoke("tv1")
+	var r response
 	select {
-	case <-out:
+	case r = <-out:
 	case <-time.After(2 * time.Second):
 		t.Fatal("revocation did not end the long poll")
 	}
-	r := do(h, "GET", "/v1/dataset", "pss-one", nil)
+	if r.status != http.StatusUnauthorized {
+		t.Fatalf("revoked poll answered %d: %s", r.status, r.body.String())
+	}
+	if p := problemOf(t, r); p.Code != CodeRevoked || r.header.Get("WWW-Authenticate") == "" {
+		t.Fatalf("%+v", p)
+	}
+	r = do(h, "GET", "/v1/dataset", "pss-one", nil)
 	if r.status != http.StatusUnauthorized || problemOf(t, r).Code != CodeRevoked {
 		t.Fatalf("revoked token still works: %d %s", r.status, r.body.String())
 	}
@@ -170,40 +182,91 @@ func TestChangesParameterValidation(t *testing.T) {
 	if r.status != http.StatusNoContent || time.Since(start) > 3*time.Second {
 		t.Fatalf("clamp: status %d after %v", r.status, time.Since(start))
 	}
+	// The clamp happens before the unit conversion: the largest int64 must
+	// not overflow time.Duration into an immediate answer (review finding).
+	start = time.Now()
+	r = await(t, pollAsync(h, "/v1/dataset/changes?since=0&timeout=9223372036854775807", "pss-one"), 5*time.Second)
+	if r.status != http.StatusNoContent {
+		t.Fatalf("huge timeout: status %d", r.status)
+	}
+	if elapsed := time.Since(start); elapsed < 500*time.Millisecond {
+		t.Fatalf("huge timeout ended after %v, clamp was skipped", elapsed)
+	}
 }
 
-// PLASMA_SYNC_MAX_STORAGE: writes answer 507 storage_full once the quota is
-// exhausted, while reads keep working (§3.4, §5).
+// PLASMA_SYNC_MAX_STORAGE: once the quota is exhausted, new bytes answer
+// 507 storage_full while byte-identical retries, the commit of an already
+// staged publication and all reads keep working (§3.4, §5; review finding).
 func TestStorageFullRejectsWrites(t *testing.T) {
-	h, _, _ := openAPI(t, func(d *Dependencies, dir string) {
-		// The live database already exceeds one byte, so every byte-adding
-		// write is over the quota while metadata and reads stay available.
-		d.Quota = NewQuota(filepath.Join(dir, "plasma-sync.db"), 1)
-	})
-	// An empty-snapshot publication adds no block bytes and stays allowed.
-	stagingID := stage(t, h, "pss-one", "g1", "gen1", nil)
-	r := do(h, "POST", "/v1/dataset/head", "pss-one", mustJSON(t, commitRequest{Staging: stagingID, BlockCount: 0, ExpectedRevision: 0}))
-	if r.status != http.StatusCreated {
+	db, repo, auth, dir := stack(t)
+	generous := buildHandler(db, repo, auth, dir, nil)
+	// Phase one: a publication, one packet and a fully staged successor.
+	rootStaging := stage(t, generous, "pss-one", "g1", "gen1", nil)
+	if r := do(generous, "PUT", "/v1/stagings/"+rootStaging+"/blocks/0", "pss-one", []byte("snap")); r.status != http.StatusCreated {
+		t.Fatalf("root block: %d", r.status)
+	}
+	if r := do(generous, "POST", "/v1/dataset/head", "pss-one", mustJSON(t, commitRequest{Staging: rootStaging, BlockCount: 1, ExpectedRevision: 0})); r.status != http.StatusCreated {
 		t.Fatalf("publish: %d %s", r.status, r.body.String())
 	}
-	p := packetBody("g1", "gen1", `,"quota":1`)
-	r = do(h, "PUT", "/v1/generations/gen1/packets/"+packetID(p), "pss-one", p)
-	if r.status != http.StatusInsufficientStorage {
-		t.Fatalf("packet: %d %s", r.status, r.body.String())
+	stored := packetBody("g1", "gen1", `,"stored":1`)
+	r := putPacket(generous, "pss-one", "gen1", stored)
+	if r.status != http.StatusCreated {
+		t.Fatalf("packet under budget: %d %s", r.status, r.body.String())
 	}
-	if pr := problemOf(t, r); pr.Code != CodeStorageFull {
-		t.Fatalf("code %s", pr.Code)
+	var storedSeq seqResponse
+	decodeJSON(t, r, &storedSeq)
+	nextStaging := stage(t, generous, "pss-one", "g1", "gen2", strPtr("gen1"))
+	if r := do(generous, "PUT", "/v1/stagings/"+nextStaging+"/blocks/0", "pss-one", []byte("next")); r.status != http.StatusCreated {
+		t.Fatalf("staged block: %d", r.status)
 	}
-	stagingID = stage(t, h, "pss-one", "g1", "gen2", strPtr("gen1"))
-	r = do(h, "PUT", "/v1/stagings/"+stagingID+"/blocks/0", "pss-one", []byte("snap"))
+	// An uncommitted block for the identical-retry case: published stagings
+	// are immutable, so the retry must target a staging that is still open.
+	extraStaging := stage(t, generous, "pss-one", "g1", "gen3", strPtr("gen2"))
+	if r := do(generous, "PUT", "/v1/stagings/"+extraStaging+"/blocks/0", "pss-one", []byte("extra")); r.status != http.StatusCreated {
+		t.Fatalf("extra block: %d", r.status)
+	}
+	// Phase two: the live database exceeds one byte, so every byte-adding
+	// write is over the quota while proven retries stay available.
+	tight := handlerOver(db, repo, auth, dir, func(d *Dependencies, dir string) {
+		d.Quota = NewQuota(filepath.Join(dir, "plasma-sync.db"), 1)
+	})
+	r = putPacket(tight, "pss-one", "gen1", stored)
+	if r.status != http.StatusOK {
+		t.Fatalf("identical packet retry under quota: %d %s", r.status, r.body.String())
+	}
+	var retry seqResponse
+	decodeJSON(t, r, &retry)
+	if retry.Seq != storedSeq.Seq {
+		t.Fatalf("retry seq %d != %d", retry.Seq, storedSeq.Seq)
+	}
+	fresh := packetBody("g1", "gen1", `,"fresh":1`)
+	r = putPacket(tight, "pss-one", "gen1", fresh)
 	if r.status != http.StatusInsufficientStorage || problemOf(t, r).Code != CodeStorageFull {
-		t.Fatalf("block: %d %s", r.status, r.body.String())
+		t.Fatalf("fresh packet: %d %s", r.status, r.body.String())
+	}
+	r = do(tight, "PUT", "/v1/stagings/"+extraStaging+"/blocks/0", "pss-one", []byte("extra"))
+	if r.status != http.StatusOK {
+		t.Fatalf("identical block retry under quota: %d %s", r.status, r.body.String())
+	}
+	r = do(tight, "PUT", "/v1/stagings/"+extraStaging+"/blocks/1", "pss-one", []byte("new bytes"))
+	if r.status != http.StatusInsufficientStorage || problemOf(t, r).Code != CodeStorageFull {
+		t.Fatalf("fresh block: %d %s", r.status, r.body.String())
+	}
+	r = do(tight, "POST", "/v1/stagings", "pss-one", mustJSON(t, stagingRequest{Group: "g1", Generation: "gen3", Parent: strPtr("gen2")}))
+	if r.status != http.StatusInsufficientStorage || problemOf(t, r).Code != CodeStorageFull {
+		t.Fatalf("new staging: %d %s", r.status, r.body.String())
+	}
+	// Committing the already staged successor stays allowed: its bytes are
+	// accounted, and blocking it would strand the publication.
+	r = do(tight, "POST", "/v1/dataset/head", "pss-one", mustJSON(t, commitRequest{Staging: nextStaging, BlockCount: 1, ExpectedRevision: 2}))
+	if r.status != http.StatusCreated {
+		t.Fatalf("commit of a staged publication: %d %s", r.status, r.body.String())
 	}
 	// Reads still work while writes are rejected.
-	if r := do(h, "GET", "/v1/dataset", "pss-one", nil); r.status != http.StatusOK {
+	if r := do(tight, "GET", "/v1/dataset", "pss-one", nil); r.status != http.StatusOK {
 		t.Fatalf("read under quota: %d", r.status)
 	}
-	r = do(h, "GET", "/v1/dataset/changes?since=1&timeout=0", "pss-one", nil)
+	r = do(tight, "GET", "/v1/dataset/changes?since=3&timeout=0", "pss-one", nil)
 	if r.status != http.StatusNoContent {
 		t.Fatalf("long poll under quota: %d", r.status)
 	}
@@ -216,7 +279,7 @@ func TestDeleteDataset(t *testing.T) {
 	h, _, _ := openAPI(t, nil)
 	publish(t, h, "pss-one", "g1", "gen1", nil, []string{"s"}, 0)
 	p := packetBody("g1", "gen1", `,"one":1`)
-	do(h, "PUT", "/v1/generations/gen1/packets/"+packetID(p), "pss-two", p)
+	putPacket(h, "pss-two", "gen1", p)
 	r := do(h, "GET", "/v1/dataset", "pss-two", nil)
 	var cut datasetResponse
 	decodeJSON(t, r, &cut)

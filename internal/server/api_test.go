@@ -49,7 +49,11 @@ func TestAuthRequired(t *testing.T) {
 // /v1/info answers the §3.2 discovery shape with the §3.4 limits, and the
 // protocol header rule of §3.1 rejects other versions.
 func TestInfoEndpointAndProtocolHeader(t *testing.T) {
-	h, _, _ := openAPI(t, nil)
+	// Reset the relaxed harness budget: this test asserts the production
+	// limits that /v1/info publishes.
+	h, _, _ := openAPI(t, func(d *Dependencies, dir string) {
+		d.Limits = DefaultLimits(1 << 30)
+	})
 	for _, tc := range []struct {
 		name, header string
 		status       int
@@ -155,7 +159,7 @@ func TestInspectDataset(t *testing.T) {
 
 	// A packet moves the revision without touching the head generation.
 	p := packetBody("g1", "gen1", `,"events":[]`)
-	rp := do(h, "PUT", "/v1/generations/gen1/packets/"+packetID(p), "pss-two", p)
+	rp := putPacket(h, "pss-two", "gen1", p)
 	if rp.status != http.StatusCreated {
 		t.Fatalf("packet status %d: %s", rp.status, rp.body.String())
 	}

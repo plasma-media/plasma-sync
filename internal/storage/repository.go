@@ -436,25 +436,55 @@ func (r *Repository) Dataset(ctx context.Context) (Head, []string, error) {
 	if err != nil {
 		return Head{}, nil, err
 	}
+	ancestors, err := r.AncestorsOf(ctx, h.Generation)
+	if err != nil {
+		return Head{}, nil, err
+	}
+	return h, ancestors, nil
+}
+
+// AncestorsOf walks the immutable parent chain of one generation, oldest
+// first, excluding the generation itself. ErrNotFound means the generation
+// is gone or a concurrent deletion tore the chain. Generation rows are
+// immutable once committed, so the answer cannot change under a commit.
+func (r *Repository) AncestorsOf(ctx context.Context, generation string) ([]string, error) {
 	ancestors := []string{}
-	next := h.Parent
-	for next.Valid {
-		ancestors = append(ancestors, next.String)
-		if err = r.db.QueryRowContext(ctx, "SELECT parent FROM generations WHERE id=?", next.String).Scan(&next); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return Head{}, nil, ErrNotFound
-			}
-			return Head{}, nil, err
+	cur := generation
+	for i := 0; ; i++ {
+		if i > 10000 {
+			return nil, fmt.Errorf("generation chain is too long")
 		}
-		if len(ancestors) > 10000 {
-			return Head{}, nil, fmt.Errorf("generation chain is too long")
+		var parent sql.NullString
+		err := r.db.QueryRowContext(ctx, "SELECT parent FROM generations WHERE id=?", cur).Scan(&parent)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
 		}
+		if err != nil {
+			return nil, err
+		}
+		if !parent.Valid {
+			break
+		}
+		ancestors = append(ancestors, parent.String)
+		cur = parent.String
 	}
 	// The walk collected nearest-first; the wire wants the oldest first.
 	for i, j := 0, len(ancestors)-1; i < j; i, j = i+1, j-1 {
 		ancestors[i], ancestors[j] = ancestors[j], ancestors[i]
 	}
-	return h, ancestors, nil
+	return ancestors, nil
+}
+
+// Packet returns one stored packet by generation and object id. The handler
+// uses it to prove an exact byte-identical retry before deciding whether
+// the storage budget applies.
+func (r *Repository) Packet(ctx context.Context, generation, objectID string) (Packet, error) {
+	var p Packet
+	err := r.db.QueryRowContext(ctx, "SELECT seq,generation,object_id,device,body,created_at,revision FROM packets WHERE generation=? AND object_id=?", generation, objectID).Scan(&p.Seq, &p.Generation, &p.ObjectID, &p.Device, &p.Body, &p.CreatedAt, &p.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	return p, err
 }
 
 // DeleteDataset removes the server copy of the dataset in one transaction and

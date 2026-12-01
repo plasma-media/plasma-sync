@@ -17,10 +17,8 @@ func TestPutPacketIdempotent(t *testing.T) {
 	h, _, _ := openAPI(t, nil)
 	publish(t, h, "pss-one", "g1", "gen1", nil, []string{"s"}, 0)
 	body := packetBody("g1", "gen1", `,"events":[{"id":"e1"}]`)
-	id := packetID(body)
-	path := "/v1/generations/gen1/packets/" + id
 
-	r := do(h, "PUT", path, "pss-one", body)
+	r := putPacket(h, "pss-one", "gen1", body)
 	if r.status != http.StatusCreated {
 		t.Fatalf("first put status %d: %s", r.status, r.body.String())
 	}
@@ -30,7 +28,7 @@ func TestPutPacketIdempotent(t *testing.T) {
 		t.Fatalf("%+v", first)
 	}
 
-	r = do(h, "PUT", path, "pss-one", body)
+	r = putPacket(h, "pss-one", "gen1", body)
 	if r.status != http.StatusOK {
 		t.Fatalf("retry status %d: %s", r.status, r.body.String())
 	}
@@ -46,14 +44,15 @@ func TestPutPacketIdempotent(t *testing.T) {
 		t.Fatalf("retry moved revision: %+v", cut)
 	}
 
-	// The same id with other bytes is an object conflict, never a rewrite.
-	// The id is the client's derivation; the server keeps it opaque (§3.2).
+	// Other bytes get their own id, so reusing this id means the body no
+	// longer matches its sha-256: invalid, never a rewrite (§3.2). The
+	// same-id-different-bytes conflict stays a storage invariant.
 	other := packetBody("g1", "gen1", `,"events":[{"id":"e2"}]`)
-	if packetID(other) == id {
+	if packetID(other) == packetID(body) {
 		t.Fatal("bodies must differ")
 	}
-	r = do(h, "PUT", path, "pss-one", other)
-	if r.status != http.StatusConflict || problemOf(t, r).Code != CodeObjectConflict {
+	r = putPacketWithID(h, "pss-one", "gen1", packetID(body), other)
+	if r.status != http.StatusBadRequest || problemOf(t, r).Code != CodeInvalid {
 		t.Fatalf("status %d: %s", r.status, r.body.String())
 	}
 }
@@ -79,10 +78,13 @@ func TestPutPacketRejections(t *testing.T) {
 		{"id not hex", packetBody("g1", "gen1", ""), func([]byte) string {
 			return "zz" + packetID(packetBody("g1", "gen1", ""))[2:]
 		}, http.StatusBadRequest, CodeInvalid},
+		{"id not the body sha", packetBody("g1", "gen1", `,"real":1`), func([]byte) string {
+			return packetID(packetBody("g1", "gen1", `,"other":true`))
+		}, http.StatusBadRequest, CodeInvalid},
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
-			r := do(h, "PUT", "/v1/generations/gen1/packets/"+tc.idFunc(tc.body), "pss-one", tc.body)
+			r := putPacketWithID(h, "pss-one", "gen1", tc.idFunc(tc.body), tc.body)
 			if r.status != tc.status {
 				t.Fatalf("status %d: %s", r.status, r.body.String())
 			}
@@ -93,17 +95,28 @@ func TestPutPacketRejections(t *testing.T) {
 	}
 	// A well-formed packet with the wrong group is invalid data (§3.2).
 	wrongGroup := packetBody("g2", "gen1", "")
-	r := do(h, "PUT", "/v1/generations/gen1/packets/"+packetID(wrongGroup), "pss-one", wrongGroup)
+	r := putPacketWithID(h, "pss-one", "gen1", packetID(wrongGroup), wrongGroup)
 	if r.status != http.StatusBadRequest || problemOf(t, r).Code != CodeInvalid {
 		t.Fatalf("wrong group: %d %s", r.status, r.body.String())
 	}
-	// Content-Digest is verified when present (§3.1): a mismatching digest
-	// rejects the write, a matching one is accepted.
+	// Content-Digest is mandatory for packets and verified before the write
+	// (§3.1, review finding): a missing or mismatching digest rejects the
+	// write, a matching one is accepted.
 	good := packetBody("g1", "gen1", `,"digest":1`)
 	digestReq := httptest.NewRequest("PUT", "/v1/generations/gen1/packets/"+packetID(good), bytes.NewReader(good))
 	digestReq.Header.Set("Authorization", "Bearer pss-one")
-	digestReq.Header.Set("Content-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString([]byte("wrong digest bytes"))+":")
 	w := httptest.NewRecorder()
+	h.ServeHTTP(w, digestReq)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("missing digest accepted: %d %s", w.Code, w.Body.String())
+	}
+	if p := problemOf(t, response{status: w.Code, header: w.Header(), body: *w.Body}); p.Code != CodeInvalid {
+		t.Fatalf("code %s", p.Code)
+	}
+	digestReq = httptest.NewRequest("PUT", "/v1/generations/gen1/packets/"+packetID(good), bytes.NewReader(good))
+	digestReq.Header.Set("Authorization", "Bearer pss-one")
+	digestReq.Header.Set("Content-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString([]byte("wrong digest bytes"))+":")
+	w = httptest.NewRecorder()
 	h.ServeHTTP(w, digestReq)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("mismatching digest accepted: %d %s", w.Code, w.Body.String())
@@ -128,7 +141,7 @@ func TestPutPacketRejections(t *testing.T) {
 func TestOldGenerationRequiresBootstrap(t *testing.T) {
 	h, _, _ := openAPI(t, nil)
 	empty := packetBody("g1", "gen1", "")
-	r := do(h, "PUT", "/v1/generations/gen1/packets/"+packetID(empty), "pss-one", empty)
+	r := putPacket(h, "pss-one", "gen1", empty)
 	if r.status != http.StatusConflict {
 		t.Fatalf("empty server: %d %s", r.status, r.body.String())
 	}
@@ -140,7 +153,7 @@ func TestOldGenerationRequiresBootstrap(t *testing.T) {
 	publish(t, h, "pss-one", "g1", "gen1", nil, []string{"s"}, 0)
 	publish(t, h, "pss-one", "g1", "gen2", strPtr("gen1"), []string{"s2"}, 1)
 	old := packetBody("g1", "gen1", `,"lost":true`)
-	r = do(h, "PUT", "/v1/generations/gen1/packets/"+packetID(old), "pss-two", old)
+	r = putPacket(h, "pss-two", "gen1", old)
 	if r.status != http.StatusConflict {
 		t.Fatalf("old generation: %d %s", r.status, r.body.String())
 	}
@@ -171,7 +184,7 @@ func TestPacketsPagination(t *testing.T) {
 	put := func(device, extra string) int64 {
 		t.Helper()
 		body := packetBody("g1", "gen1", extra)
-		r := do(h, "PUT", "/v1/generations/gen1/packets/"+packetID(body), device, body)
+		r := putPacket(h, device, "gen1", body)
 		if r.status != http.StatusCreated {
 			t.Fatalf("put %d: %s", r.status, r.body.String())
 		}
@@ -260,7 +273,7 @@ func TestPacketsPagination(t *testing.T) {
 	publish(t, h2, "pss-one", "g1", "gen1", nil, []string{"s"}, 0)
 	put2 := func(extra string) {
 		body := packetBody("g1", "gen1", extra)
-		if r := do(h2, "PUT", "/v1/generations/gen1/packets/"+packetID(body), "pss-one", body); r.status != http.StatusCreated {
+		if r := putPacket(h2, "pss-one", "gen1", body); r.status != http.StatusCreated {
 			t.Fatalf("put %d", r.status)
 		}
 	}
@@ -299,11 +312,10 @@ func TestConcurrentPacketPuts(t *testing.T) {
 	publish(t, h, "pss-one", "g1", "gen1", nil, []string{"s"}, 0)
 
 	same := packetBody("g1", "gen1", `,"same":1`)
-	path := "/v1/generations/gen1/packets/" + packetID(same)
 	const n = 8
 	results := make(chan response, n)
 	for i := 0; i < n; i++ {
-		go func() { results <- do(h, "PUT", path, "pss-two", same) }()
+		go func() { results <- putPacket(h, "pss-two", "gen1", same) }()
 	}
 	seqs := map[int64]bool{}
 	for i := 0; i < n; i++ {
@@ -326,39 +338,33 @@ func TestConcurrentPacketPuts(t *testing.T) {
 	}
 
 	winnerSeq := int64(0)
-	winnerBody := packetBody("g1", "gen1", `,"clash":1`)
-	winnerPath := "/v1/generations/gen1/packets/" + packetID(winnerBody)
 	results = make(chan response, n)
 	for i := 0; i < n; i++ {
-		// The same id with different bytes: exactly one writer wins and the
-		// rest must observe 409 object_conflict (§3.2).
+		// Distinct packets racing for the next sequence: every writer gets
+		// its own consecutive seq and all of them are stored.
 		body := packetBody("g1", "gen1", fmt.Sprintf(`,"clash":%d`, i+1))
-		go func(b []byte) { results <- do(h, "PUT", winnerPath, "pss-two", b) }(body)
+		go func(b []byte) { results <- putPacket(h, "pss-two", "gen1", b) }(body)
 	}
 	created := 0
 	for i := 0; i < n; i++ {
 		r := <-results
-		switch r.status {
-		case http.StatusCreated:
-			created++
-			var s seqResponse
-			decodeJSON(t, r, &s)
-			winnerSeq = s.Seq
-		case http.StatusConflict:
-			if problemOf(t, r).Code != CodeObjectConflict {
-				t.Fatal("unexpected conflict code")
-			}
-		default:
+		if r.status != http.StatusCreated {
 			t.Fatalf("unexpected status %d: %s", r.status, r.body.String())
 		}
+		created++
+		var s seqResponse
+		decodeJSON(t, r, &s)
+		if s.Seq > winnerSeq {
+			winnerSeq = s.Seq
+		}
 	}
-	if created != 1 {
-		t.Fatalf("exactly one writer must win, got %d", created)
+	if created != n {
+		t.Fatalf("all %d writers must succeed, got %d", n, created)
 	}
 	r = do(h, "GET", "/v1/generations/gen1/packets?after=0&upTo=99", "pss-one", nil)
 	var page packetsResponse
 	decodeJSON(t, r, &page)
-	if len(page.Items) != 2 || page.Items[len(page.Items)-1].Seq != winnerSeq {
+	if len(page.Items) != n+1 || page.Items[len(page.Items)-1].Seq != winnerSeq {
 		t.Fatalf("stored packets: %+v", page)
 	}
 }

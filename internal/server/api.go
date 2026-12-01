@@ -33,7 +33,27 @@ type Dependencies struct {
 type api struct {
 	dep           Dependencies
 	polls         pollers
+	limiter       *tokenLimiter
 	serverIDCache atomic.Pointer[string]
+}
+
+// dispatch routes one path by method and answers every other method as
+// problem+json with an Allow header (§3.1: errors are application/problem+json,
+// including the ones ServeMux would emit as plain text).
+func dispatch(allow string, handlers map[string]http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h, ok := handlers[r.Method]
+		if !ok && r.Method == http.MethodHead {
+			// HEAD shares the GET handler; net/http suppresses the body.
+			h, ok = handlers[http.MethodGet]
+		}
+		if ok {
+			h(w, r)
+			return
+		}
+		w.Header().Set("Allow", allow)
+		writeProblem(w, http.StatusMethodNotAllowed, CodeInvalid, "method "+r.Method+" is not allowed; use "+allow)
+	}
 }
 
 // Handler builds the HTTP API v1: /healthz and /v1/info are public; every
@@ -42,19 +62,26 @@ func Handler(d Dependencies) http.Handler {
 	if d.Watch == nil {
 		d.Watch = NewWatcher()
 	}
-	a := &api{dep: d, polls: newPollers()}
+	a := &api{dep: d, polls: newPollers(), limiter: newTokenLimiter(d.Limits)}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", a.health)
-	mux.HandleFunc("GET /v1/info", a.info)
-	mux.HandleFunc("GET /v1/dataset", a.authRoute(a.getDataset))
-	mux.HandleFunc("GET /v1/dataset/changes", a.authRoute(a.changes))
-	mux.HandleFunc("DELETE /v1/dataset", a.authRoute(a.deleteDataset))
-	mux.HandleFunc("POST /v1/dataset/head", a.authRoute(a.commit))
-	mux.HandleFunc("POST /v1/stagings", a.authRoute(a.createStaging))
-	mux.HandleFunc("GET /v1/stagings/{staging}/blocks/{index}", a.authRoute(a.getBlock))
-	mux.HandleFunc("PUT /v1/stagings/{staging}/blocks/{index}", a.authRoute(a.putBlock))
-	mux.HandleFunc("GET /v1/generations/{generation}/packets", a.authRoute(a.getPackets))
-	mux.HandleFunc("PUT /v1/generations/{generation}/packets/{id}", a.authRoute(a.putPacket))
+	mux.HandleFunc("/healthz", dispatch("GET, HEAD", map[string]http.HandlerFunc{http.MethodGet: a.health}))
+	mux.HandleFunc("/v1/info", dispatch("GET, HEAD", map[string]http.HandlerFunc{http.MethodGet: a.info}))
+	mux.HandleFunc("/v1/dataset", dispatch("GET, DELETE", map[string]http.HandlerFunc{
+		http.MethodGet:    a.authRoute(a.getDataset),
+		http.MethodDelete: a.authRoute(a.deleteDataset),
+	}))
+	mux.HandleFunc("/v1/dataset/changes", dispatch("GET", map[string]http.HandlerFunc{http.MethodGet: a.authRoute(a.changes)}))
+	mux.HandleFunc("/v1/dataset/head", dispatch("POST", map[string]http.HandlerFunc{http.MethodPost: a.authRoute(a.commit)}))
+	mux.HandleFunc("/v1/stagings", dispatch("POST", map[string]http.HandlerFunc{http.MethodPost: a.authRoute(a.createStaging)}))
+	mux.HandleFunc("/v1/stagings/{staging}/blocks/{index}", dispatch("GET, PUT", map[string]http.HandlerFunc{
+		http.MethodGet: a.authRoute(a.getBlock),
+		http.MethodPut: a.authRoute(a.putBlock),
+	}))
+	mux.HandleFunc("/v1/generations/{generation}/packets", dispatch("GET", map[string]http.HandlerFunc{http.MethodGet: a.authRoute(a.getPackets)}))
+	mux.HandleFunc("/v1/generations/{generation}/packets/{id}", dispatch("PUT", map[string]http.HandlerFunc{http.MethodPut: a.authRoute(a.putPacket)}))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		writeProblem(w, http.StatusNotFound, CodeNotFound, "no such endpoint")
+	})
 	return a.protocolCheck(a.limitBody(mux))
 }
 
@@ -261,10 +288,12 @@ func (a *api) changes(w http.ResponseWriter, r *http.Request, ctx context.Contex
 		writeProblem(w, http.StatusBadRequest, CodeInvalid, "timeout must be a number of seconds")
 		return
 	}
-	wait := time.Duration(timeout) * time.Second
-	if max := time.Duration(a.dep.Limits.MaxLongPollSeconds) * time.Second; wait > max {
-		wait = max
+	// Clamp the seconds before converting units: a huge value would overflow
+	// time.Duration and end the poll at once instead of clamping (review).
+	if timeout > int64(a.dep.Limits.MaxLongPollSeconds) {
+		timeout = int64(a.dep.Limits.MaxLongPollSeconds)
 	}
+	wait := time.Duration(timeout) * time.Second
 	rev, err := a.dep.Repo.Revision(ctx)
 	if err != nil {
 		a.internal(w, r, err)
@@ -315,8 +344,16 @@ func (a *api) changes(w http.ResponseWriter, r *http.Request, ctx context.Contex
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case <-ctx.Done():
-			// The connection closed or the token was revoked: stop without a
-			// response; the client re-requests and learns the new state.
+			if r.Context().Err() != nil {
+				// The connection is gone: nothing to answer.
+				return
+			}
+			// The authenticator cancelled access (revocation) while the
+			// connection is still open: answer 401 revoked so the client
+			// pauses immediately (§3.3, §4.2). S4 drives the cancellation
+			// from DELETE /v1/devices/{id}; tests fake it via the
+			// Authenticator context.
+			unauthorized(w, CodeRevoked, "the device token was revoked")
 			return
 		}
 	}

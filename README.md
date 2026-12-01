@@ -55,11 +55,15 @@ ULA); для доменных имён используйте HTTPS. Прове�
   `GET /v1/stagings/{s}/blocks/{i}`, `POST /v1/dataset/head`,
   `PUT /v1/generations/{g}/packets/{id}`, `GET /v1/generations/{g}/packets`,
   `DELETE /v1/dataset?confirm=<serverId>`. Ошибки — `application/problem+json`
-  (RFC 9457) с машинным полем `code`. Клиент шлёт `Plasma-Sync-Protocol: 1`;
-  иные версии — `400 protocol_unsupported`. `POST /v1/login` и `/v1/devices`
-  появятся в S4.
+  (RFC 9457) с машинным полем `code`, включая автоматические 404/405.
+  Клиент шлёт `Plasma-Sync-Protocol: 1`; иные версии — `400 protocol_unsupported`.
+  Запись пакета требует `id` = SHA-256 тела и заголовок
+  `Content-Digest: sha-256=:…:`; для блоков digest проверяется при наличии.
+  `POST /v1/login` и `/v1/devices` появятся в S4.
 - Лимит тела запроса — 1 MiB (пакет), блок — 256 KiB, JSON-тела — 16 KiB,
-  страница пакетов — 64 пакета / 4 MiB; превышение → 413.
+  страница пакетов — 64 пакета / 4 MiB; превышение → 413. На токен —
+  10 запросов/с и 4 одновременных запроса (long-poll держит один),
+  один long-poll; превышение → 429 с `Retry-After`.
 - Таймауты: заголовки 5 с, чтение 15 с, запись 30 с, idle 60 с.
 - SIGINT/SIGTERM прекращают приём соединений и дают активным запросам до 15 с;
   затем соединения закрываются. Compose даёт процессу 20 с до SIGKILL.

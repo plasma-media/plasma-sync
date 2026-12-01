@@ -100,7 +100,7 @@ func TestStagingBlocksCommit(t *testing.T) {
 	// An exact retry answers 200 with the current cut revision; a changed
 	// blockCount conflicts; the published staging is immutable.
 	p := packetBody("g1", "gen1", `,"after":true`)
-	if r := do(h, "PUT", "/v1/generations/gen1/packets/"+packetID(p), "pss-one", p); r.status != http.StatusCreated {
+	if r := putPacket(h, "pss-one", "gen1", p); r.status != http.StatusCreated {
 		t.Fatalf("packet: %d", r.status)
 	}
 	cr = do(h, "POST", "/v1/dataset/head", "pss-one", mustJSON(t, commitRequest{Staging: stagingID, BlockCount: 2, ExpectedRevision: 0}))

@@ -80,6 +80,13 @@ func (a *api) createStaging(w http.ResponseWriter, r *http.Request, ctx context.
 		writeProblem(w, http.StatusBadRequest, CodeInvalid, "parent must be a generation or null")
 		return
 	}
+	// New uploads need budget before their first byte: the row and its blocks
+	// count against PLASMA_SYNC_MAX_STORAGE (§3.4, §5; review finding). A
+	// commit of an already staged publication stays allowed.
+	if a.dep.Quota.exceeded() {
+		a.writeDatasetProblem(ctx, w, http.StatusInsufficientStorage, CodeStorageFull, "the server storage quota is exhausted")
+		return
+	}
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
 		a.internal(w, r, err)
@@ -165,14 +172,25 @@ func (a *api) putBlock(w http.ResponseWriter, r *http.Request, ctx context.Conte
 		a.writeBodyError(w, err, "block")
 		return
 	}
-	if a.dep.Quota.exceeded() {
+	// §3.1 scopes the mandatory digest to packets, but a digest sent with a
+	// block is verified before the write all the same.
+	if err := verifyDigest(r.Header.Get("Content-Digest"), body); err != nil {
+		writeProblem(w, http.StatusBadRequest, CodeInvalid, "Content-Digest does not match the body")
+		return
+	}
+	// The pre-read selects the success status and proves an existing block:
+	// whether the repeat is identical (idempotent) or conflicting, it never
+	// adds bytes, so only a fresh index needs budget (review finding).
+	_, berr := a.dep.Repo.Block(ctx, stagingID, index)
+	created := errors.Is(berr, storage.ErrNotFound)
+	if berr != nil && !created {
+		a.internal(w, r, berr)
+		return
+	}
+	if created && a.dep.Quota.exceeded() {
 		a.writeDatasetProblem(ctx, w, http.StatusInsufficientStorage, CodeStorageFull, "the server storage quota is exhausted")
 		return
 	}
-	// The pre-read only selects the success status: 201 for the first upload,
-	// 200 for an identical retry; PutBlock owns the conflict checks.
-	_, berr := a.dep.Repo.Block(ctx, stagingID, index)
-	created := errors.Is(berr, storage.ErrNotFound)
 	if err := a.dep.Repo.PutBlock(ctx, stagingID, index, body); err != nil {
 		switch {
 		case errors.Is(err, storage.ErrNotFound):
@@ -244,14 +262,54 @@ func (a *api) commit(w http.ResponseWriter, r *http.Request, ctx context.Context
 		return
 	}
 	a.dep.Watch.Publish()
-	h, ancestors, derr := a.dep.Repo.Dataset(ctx)
-	if derr != nil {
-		a.internal(w, r, derr)
-		return
+	// The answer is built from one transactional boundary: the descriptor of
+	// exactly this publication with the revision its own commit produced.
+	// Reading the dataset afterwards could merge a concurrent request's head
+	// with this revision into a cut that never existed (review finding).
+	head, herr := a.ownHead(ctx, req.Staging, req.BlockCount)
+	if herr != nil {
+		// The publication was deleted between commit and this read: answer
+		// with a consistent current state instead of mixing cuts.
+		if h, ancestors, derr := a.dep.Repo.Dataset(ctx); derr == nil {
+			head, rev = headOf(h, ancestors), h.Revision
+		} else if cur, rerr := a.dep.Repo.Revision(ctx); rerr == nil {
+			head, rev = nil, cur
+		} else {
+			a.internal(w, r, herr)
+			return
+		}
 	}
 	status := http.StatusCreated
 	if retry {
 		status = http.StatusOK
 	}
-	a.writeDataset(ctx, w, r, status, rev, headOf(h, ancestors))
+	a.writeDataset(ctx, w, r, status, rev, head)
+}
+
+// ownHead builds the cut descriptor of one publication from immutable rows:
+// the staging row and the parent chain of its generation. Neither changes
+// after the commit, so the descriptor and the commit's own revision describe
+// a cut that really existed.
+func (a *api) ownHead(ctx context.Context, stagingID string, blockCount int) (*headJSON, error) {
+	s, err := a.dep.Repo.Staging(ctx, stagingID)
+	if err != nil {
+		return nil, err
+	}
+	ancestors, err := a.dep.Repo.AncestorsOf(ctx, s.Generation)
+	if err != nil {
+		return nil, err
+	}
+	var parent *string
+	if s.Parent.Valid {
+		v := s.Parent.String
+		parent = &v
+	}
+	return &headJSON{
+		Group:      s.GroupID,
+		Generation: s.Generation,
+		Parent:     parent,
+		Ancestors:  ancestors,
+		Staging:    stagingID,
+		BlockCount: blockCount,
+	}, nil
 }

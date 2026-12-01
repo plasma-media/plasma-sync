@@ -5,15 +5,15 @@ import (
 	"crypto/sha256"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/plasma-media/plasma-sync/internal/storage"
 )
 
 // Authenticator resolves device tokens for the auth middleware. S4 issues
-// tokens and provides the production source with push-based revocation;
-// until then TokenAuthenticator verifies the devices table directly, and
-// tests use fakes.
+// tokens and owns the production source; tests use fakes.
 type Authenticator interface {
 	// Authorize maps a bearer token to its device. The returned context is
 	// cancelled when the device loses access, so long polls end at once.
@@ -82,13 +82,21 @@ func (a *api) authorized(w http.ResponseWriter, r *http.Request) (context.Contex
 }
 
 // authRoute wraps a data endpoint with token verification (§3.1: every route
-// except /healthz, /v1/info and the S4 login requires a device token).
+// except /healthz, /v1/info and the S4 login requires a device token) and
+// the §3.4 per-token request budget. An admitted request releases its
+// connection slot when the handler returns, so cancellation frees it at once.
 func (a *api) authRoute(h func(http.ResponseWriter, *http.Request, context.Context, string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, device, ok := a.authorized(w, r)
 		if !ok {
 			return
 		}
+		if retry, allowed := a.limiter.allow(device, time.Now()); !allowed {
+			w.Header().Set("Retry-After", strconv.FormatInt(int64(retry/time.Second)+1, 10))
+			writeProblem(w, http.StatusTooManyRequests, CodeRateLimited, "per-token request limit exceeded")
+			return
+		}
+		defer a.limiter.release(device)
 		h(w, r, ctx, device)
 	}
 }
