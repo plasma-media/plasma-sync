@@ -16,18 +16,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func privateIP(ip net.IP) bool { return ip.IsPrivate() || ip.IsLinkLocalUnicast() }
+func privateIP(ip net.IP) bool { return ip.IsPrivate() || ip.To4() == nil && ip.IsLinkLocalUnicast() }
 func eligible(iface net.Interface, addrs []net.Addr, bind net.IP) []string {
 	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagMulticast == 0 || iface.Flags&net.FlagLoopback != 0 {
 		return nil
 	}
-	// A public interface's ubiquitous IPv6 link-local address is insufficient.
-	for _, a := range addrs {
-		ip, _, err := net.ParseCIDR(a.String())
-		if err == nil && ip.IsGlobalUnicast() && !privateIP(ip) {
-			return nil
-		}
-	}
+	// Select private records, rather than rejecting a dual-stack LAN just
+	// because its provider also assigned a global IPv6 address.
 	var ips []string
 	for _, a := range addrs {
 		ip, _, err := net.ParseCIDR(a.String())

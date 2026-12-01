@@ -23,7 +23,7 @@ func TestInterfaceIngressIsolation(t *testing.T) {
 	public := net.Interface{Index: 3, Flags: flags}
 	first := eligible(private, addresses("192.168.50.1/24", "fe80::1/64"), nil)
 	second := eligible(other, addresses("10.0.0.1/24"), nil)
-	blocked := eligible(public, addresses("203.0.113.1/24", "fe80::3/64"), nil)
+	blocked := eligible(public, addresses("203.0.113.1/24", "2001:db8::3/64"), nil)
 	if len(blocked) != 0 {
 		t.Fatal("public interface admitted via link-local", blocked)
 	}
@@ -68,5 +68,36 @@ func TestInterfaceIngressIsolation(t *testing.T) {
 	}
 	if len(eligible(private, addresses("192.168.50.1/24"), net.ParseIP("192.168.50.2"))) != 0 {
 		t.Fatal("bind ignored")
+	}
+}
+
+func TestDualStackLANAdvertisesOnlyPrivateAddresses(t *testing.T) {
+	iface := net.Interface{Index: 7, Flags: net.FlagUp | net.FlagMulticast}
+	ips := eligible(iface, addresses("192.168.50.1/24", "2001:db8:50::1/64", "203.0.113.1/24", "fe80::1/64"), nil)
+	if len(ips) != 2 {
+		t.Fatal("LAN disabled by public addresses", ips)
+	}
+	r := responder{id: "server", port: 8080, interfaces: map[int][]string{7: ips}}
+	query := new(dns.Msg)
+	query.SetQuestion(service, dns.TypePTR)
+	packet, _ := query.Pack()
+	wire := r.reply(7, net.ParseIP("192.168.50.2"), packet)
+	var response dns.Msg
+	if len(wire) == 0 || response.Unpack(wire) != nil {
+		t.Fatal("dual-stack LAN did not answer")
+	}
+	text := response.String()
+	if !strings.Contains(text, "192.168.50.1") || strings.Contains(text, "2001:db8") || strings.Contains(text, "203.0.113.1") {
+		t.Fatal("missing private or leaked public address", text)
+	}
+	for _, values := range [][]string{{"2001:db8::1/64"}, {"203.0.113.1/24"}, {"169.254.1.2/16"}} {
+		if len(eligible(iface, addresses(values...), nil)) != 0 {
+			t.Fatal("public-only interface admitted")
+		}
+	}
+	for _, v := range []string{"fd00::1/64", "fe80::1/64"} {
+		if len(eligible(iface, addresses(v, "2001:db8::1/64"), nil)) != 1 {
+			t.Fatal("private IPv6 interface disabled", v)
+		}
 	}
 }

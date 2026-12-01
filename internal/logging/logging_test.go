@@ -57,7 +57,11 @@ func TestDictionaryPasswordDoesNotChangeLogShape(t *testing.T) {
 				t.Fatal(err)
 			}
 			delete(event, "time")
-			normalized = append(normalized, event)
+			// Only the fixed event must remain independent of the password.
+			// The second event intentionally interpolates a different secret.
+			if len(normalized) == 0 {
+				normalized = append(normalized, event)
+			}
 		}
 		value, _ := json.Marshal(normalized)
 		if baseline == "" {
@@ -65,5 +69,35 @@ func TestDictionaryPasswordDoesNotChangeLogShape(t *testing.T) {
 		} else if string(value) != baseline {
 			t.Fatal("dictionary oracle changes log shape", password, string(value), baseline)
 		}
+	}
+}
+
+func TestStartupAndCLIErrorsRemainReadable(t *testing.T) {
+	const password = "diagnostic-password-secret"
+	token := "pss_" + strings.Repeat("q", 43)
+	for _, detail := range []string{"listen tcp :8080: bind: address already in use", "open /data: permission denied", "usage: plasma-sync devices list | devices revoke ID"} {
+		var out bytes.Buffer
+		logger := New(&out, []string{"PLASMA_SYNC_PASSWORD=" + password, "OTHER_SECRET=env-secret-value"})
+		logger.Error("plasma-sync stopped", "error", fmt.Errorf("%s; password=%s token=%s secret=%s", detail, password, token, "env-secret-value"))
+		var event map[string]any
+		if err := json.Unmarshal(out.Bytes(), &event); err != nil {
+			t.Fatal(err)
+		}
+		value, ok := event["error"].(string)
+		if !ok || !strings.Contains(value, detail) {
+			t.Fatal("actionable diagnostic hidden", out.String())
+		}
+		for _, secret := range []string{password, token, "env-secret-value"} {
+			if strings.Contains(out.String(), secret) {
+				t.Fatal("credential leaked in diagnostic")
+			}
+		}
+	}
+	// Runtime device tokens must be removed even when they were never in env.
+	var out bytes.Buffer
+	logger := New(&out, nil)
+	logger.Error("request to "+token, "error", fmt.Errorf("invalid token %s: access denied", token), "nested", map[string]any{"reason": "retry " + token})
+	if strings.Contains(out.String(), token) || !strings.Contains(out.String(), "access denied") {
+		t.Fatal("runtime token redaction hid diagnostic or leaked token", out.String())
 	}
 }
