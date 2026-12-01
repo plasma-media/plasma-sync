@@ -15,6 +15,8 @@ type Config struct {
 	DataDir         string
 	PublicURL       string
 	TrustProxy      bool
+	MDNS            bool
+	Password        string
 	MaxStorageBytes int64
 }
 
@@ -46,7 +48,17 @@ func parseStorageBytes(v string) (int64, error) {
 }
 
 func Load(getenv func(string) string) (Config, error) {
-	c := Config{Addr: ":8080", DataDir: "/data", MaxStorageBytes: DefaultMaxStorageBytes}
+	c := Config{Addr: ":8080", DataDir: "/data", MaxStorageBytes: DefaultMaxStorageBytes, MDNS: true}
+	c.Password = getenv("PLASMA_SYNC_PASSWORD")
+	if len(c.Password) > 72 {
+		return c, fmt.Errorf("PLASMA_SYNC_PASSWORD must not exceed 72 bytes")
+	}
+	if v := getenv("PLASMA_SYNC_MDNS"); v != "" {
+		if v != "true" && v != "false" {
+			return c, fmt.Errorf("PLASMA_SYNC_MDNS must be true or false")
+		}
+		c.MDNS = v == "true"
+	}
 	if v := getenv("PLASMA_SYNC_ADDR"); v != "" {
 		c.Addr = v
 	}

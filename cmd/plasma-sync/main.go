@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/plasma-media/plasma-sync/internal/config"
+	"github.com/plasma-media/plasma-sync/internal/discovery"
 	"github.com/plasma-media/plasma-sync/internal/logging"
 	"github.com/plasma-media/plasma-sync/internal/server"
 	"github.com/plasma-media/plasma-sync/internal/storage"
@@ -34,6 +35,9 @@ func run() error {
 		return err
 	}
 	if len(os.Args) > 1 {
+		if os.Args[1] == "devices" || os.Args[1] == "password" {
+			return identityCommand(context.Background(), c.DataDir, os.Args[1:], os.Stdin, os.Stdout)
+		}
 		if len(os.Args) == 3 && os.Args[1] == "backup" {
 			db, err := storage.Open(context.Background(), c.DataDir)
 			if err != nil {
@@ -56,19 +60,31 @@ func run() error {
 	}
 	defer func() { _ = db.Close() }()
 	repo := storage.New(db)
+	auth := &server.TokenAuthenticator{Repo: repo}
+	admin, err := adminListen(c.DataDir, auth)
+	if err != nil {
+		return err
+	}
+	defer admin.Close()
+	if c.Password != "" {
+		if err := server.SetPassword(ctx, repo, c.Password, false); err != nil {
+			return err
+		}
+	}
 	if _, err := repo.CleanupStaging(ctx, time.Now()); err != nil {
 		return err
 	}
-	auth := server.TokenAuthenticator{Repo: repo}
 	handler := server.Handler(server.Dependencies{
-		DB:      db,
-		Repo:    repo,
-		Auth:    auth,
-		Version: version,
-		Limits:  server.DefaultLimits(c.MaxStorageBytes),
-		Quota:   server.NewQuota(filepath.Join(c.DataDir, "plasma-sync.db"), c.MaxStorageBytes),
-		Watch:   server.NewWatcher(),
-		Logger:  logger,
+		DB:         db,
+		Repo:       repo,
+		Auth:       auth,
+		Version:    version,
+		Limits:     server.DefaultLimits(c.MaxStorageBytes),
+		Quota:      server.NewQuota(filepath.Join(c.DataDir, "plasma-sync.db"), c.MaxStorageBytes),
+		Watch:      server.NewWatcher(),
+		Logger:     logger,
+		TrustProxy: c.TrustProxy,
+		PublicURL:  c.PublicURL,
 	})
 	go func() {
 		ticker := time.NewTicker(time.Hour)
@@ -89,6 +105,18 @@ func run() error {
 		return fmt.Errorf("listen: %w", err)
 	}
 	defer func() { _ = ln.Close() }()
+	if c.MDNS {
+		id, err := repo.ServerID(ctx)
+		if err != nil {
+			return err
+		}
+		stop, err := discovery.Start(id, ln.Addr().(*net.TCPAddr))
+		if err != nil {
+			logger.Warn("mDNS unavailable")
+		} else {
+			defer stop()
+		}
+	}
 	logger.Info("plasma-sync listening", "addr", ln.Addr().String(), "version", version)
 	if err := server.Serve(ctx, server.New(c.Addr, handler, logger), ln); err != nil {
 		return err

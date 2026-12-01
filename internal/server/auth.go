@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/plasma-media/plasma-sync/internal/storage"
@@ -28,11 +29,29 @@ var (
 )
 
 // TokenAuthenticator verifies the SHA-256 of the wire token against the
-// devices table. The derived context is the request context: revocation takes
-// effect on the next request until S4 adds in-process push cancellation.
-type TokenAuthenticator struct{ Repo *storage.Repository }
+// devices table and registers cancellation for in-flight access grants.
+type deviceRepository interface {
+	DeviceByTokenHash(context.Context, []byte) (storage.Device, error)
+	TouchDevice(context.Context, string, int64) error
+	RevokeDevice(context.Context, string, int64) error
+	Devices(context.Context) ([]storage.Device, error)
+}
+type grantContextKey struct{}
 
-func (t TokenAuthenticator) Authorize(ctx context.Context, token string) (context.Context, string, error) {
+func revokedRequest(r *http.Request) bool {
+	ctx, _ := r.Context().Value(grantContextKey{}).(context.Context)
+	return ctx != nil && ctx.Err() != nil && r.Context().Err() == nil
+}
+
+type TokenAuthenticator struct {
+	Repo   deviceRepository
+	mu     sync.Mutex
+	active map[string]map[*context.CancelFunc]struct{}
+}
+
+func (t *TokenAuthenticator) Authorize(ctx context.Context, token string) (context.Context, string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	sum := sha256.Sum256([]byte(token))
 	d, err := t.Repo.DeviceByTokenHash(ctx, sum[:])
 	if errors.Is(err, storage.ErrNotFound) {
@@ -44,7 +63,42 @@ func (t TokenAuthenticator) Authorize(ctx context.Context, token string) (contex
 	if d.RevokedAt.Valid {
 		return nil, "", ErrRevokedToken
 	}
-	return ctx, d.ID, nil
+	if err := t.Repo.TouchDevice(ctx, d.ID, time.Now().UnixMilli()); err != nil {
+		return nil, "", err
+	}
+	deviceCtx, cancel := context.WithCancel(ctx)
+	if t.active == nil {
+		t.active = make(map[string]map[*context.CancelFunc]struct{})
+	}
+	if t.active[d.ID] == nil {
+		t.active[d.ID] = make(map[*context.CancelFunc]struct{})
+	}
+	key := &cancel
+	t.active[d.ID][key] = struct{}{}
+	context.AfterFunc(deviceCtx, func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		delete(t.active[d.ID], key)
+		if len(t.active[d.ID]) == 0 {
+			delete(t.active, d.ID)
+		}
+	})
+	return deviceCtx, d.ID, nil
+}
+
+// Revoke serializes durable revocation with authorization registration: no
+// request can slip between checking the row and subscribing for cancellation.
+func (t *TokenAuthenticator) Revoke(ctx context.Context, id string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := t.Repo.RevokeDevice(ctx, id, time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	for cancel := range t.active[id] {
+		(*cancel)()
+	}
+	delete(t.active, id)
+	return nil
 }
 
 func bearerToken(r *http.Request) string {
@@ -87,6 +141,9 @@ func (a *api) authorized(w http.ResponseWriter, r *http.Request) (context.Contex
 // connection slot when the handler returns, so cancellation frees it at once.
 func (a *api) authRoute(h func(http.ResponseWriter, *http.Request, context.Context, string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		requestCtx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		r = r.WithContext(requestCtx)
 		ctx, device, ok := a.authorized(w, r)
 		if !ok {
 			return
@@ -97,6 +154,7 @@ func (a *api) authRoute(h func(http.ResponseWriter, *http.Request, context.Conte
 			return
 		}
 		defer a.limiter.release(device)
+		r = r.WithContext(context.WithValue(r.Context(), grantContextKey{}, ctx))
 		h(w, r, ctx, device)
 	}
 }
