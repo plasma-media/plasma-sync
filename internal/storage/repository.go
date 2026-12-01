@@ -14,9 +14,12 @@ import (
 )
 
 var (
-	ErrConflict          = errors.New("storage conflict")
-	ErrNotFound          = errors.New("storage object not found")
-	ErrBootstrapRequired = fmt.Errorf("bootstrap required: %w", ErrConflict)
+	ErrConflict           = errors.New("storage conflict")
+	ErrNotFound           = errors.New("storage object not found")
+	ErrBootstrapRequired  = fmt.Errorf("bootstrap required: %w", ErrConflict)
+	ErrRevisionMismatch   = fmt.Errorf("revision mismatch: %w", ErrConflict)
+	ErrGenerationConflict = fmt.Errorf("generation conflict: %w", ErrConflict)
+	ErrStagingIncomplete  = fmt.Errorf("staging incomplete: %w", ErrConflict)
 )
 
 type Repository struct{ db *sql.DB }
@@ -167,6 +170,13 @@ func (r *Repository) PutBlock(ctx context.Context, id string, index int, body []
 	if committed != 0 {
 		return ErrConflict
 	}
+	var staged int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM stagings WHERE id=?", id).Scan(&staged); err != nil {
+		return err
+	}
+	if staged == 0 {
+		return ErrNotFound
+	}
 	var old []byte
 	err = tx.QueryRowContext(ctx, "SELECT body FROM blocks WHERE staging=? AND idx=?", id, index).Scan(&old)
 	if err == nil {
@@ -223,59 +233,81 @@ func nextRevision(ctx context.Context, tx *sql.Tx) (int64, error) {
 	return n, err
 }
 
-// Commit publishes a staging atomically. expected=0 means create only if empty.
+// Commit publishes a staging atomically following plasma-sync-server.md §3.2.
+// expected=0 means create only if empty (the empty server has revision 0).
 // Only an exact retry of the current publication bypasses expected revision.
-// It returns the current cut revision, including packets appended since publication.
+// It returns the current cut revision, including packets appended since
+// publication. ErrRevisionMismatch, ErrGenerationConflict and
+// ErrStagingIncomplete distinguish the §3.2 conflict cases; all wrap
+// ErrConflict. ErrNotFound means the staging is gone (staging_expired).
 func (r *Repository) Commit(ctx context.Context, id string, expected int64, blockCount int, at int64) (int64, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	var rev int64
+	// Step 1: the staging is already published. An exact retry of the current
+	// publication returns the current cut revision; any other manifest of a
+	// committed staging conflicts, including retries of a non-head publication.
 	var committedBlocks int
 	var currentStaging string
+	var rev int64
 	err = tx.QueryRowContext(ctx, "SELECT g.block_count, head.staging, CAST(m.value AS INTEGER) FROM generations g JOIN meta h ON h.key='head' JOIN generations head ON head.id=h.value JOIN meta m ON m.key='revision' WHERE g.staging=?", id).Scan(&committedBlocks, &currentStaging, &rev)
 	if err == nil {
-		// The staging and its blocks are immutable after publication; both parts
-		// of the canonical descriptor {staging,blocks} must match the current head.
 		if currentStaging != id || committedBlocks != blockCount {
-			return 0, ErrConflict
+			return 0, ErrGenerationConflict
 		}
 		return rev, tx.Commit()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
+	// Load the staging for the generation checks; a missing staging is only
+	// reported after the revision comparison (§3.2 orders CAS before expiry).
+	var s Staging
+	stagingErr := tx.QueryRowContext(ctx, "SELECT id,group_id,generation,parent,created_by,created_at FROM stagings WHERE id=?", id).Scan(&s.ID, &s.GroupID, &s.Generation, &s.Parent, &s.CreatedBy, &s.CreatedAt)
+	if stagingErr != nil && !errors.Is(stagingErr, sql.ErrNoRows) {
+		return 0, stagingErr
+	}
+	// Step 2: the generation already exists in the chain with another staging.
+	if stagingErr == nil {
+		var other string
+		err = tx.QueryRowContext(ctx, "SELECT staging FROM generations WHERE id=?", s.Generation).Scan(&other)
+		if err == nil {
+			return 0, ErrGenerationConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+	}
+	// Step 3: compare-and-swap on the dataset revision.
 	var current int64
 	if err = tx.QueryRowContext(ctx, "SELECT CAST(value AS INTEGER) FROM meta WHERE key='revision'").Scan(&current); err != nil {
 		return 0, err
 	}
 	if current != expected {
-		return 0, ErrConflict
+		return 0, ErrRevisionMismatch
 	}
-	var s Staging
-	err = tx.QueryRowContext(ctx, "SELECT id,group_id,generation,parent,created_by,created_at FROM stagings WHERE id=?", id).Scan(&s.ID, &s.GroupID, &s.Generation, &s.Parent, &s.CreatedBy, &s.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	if stagingErr != nil {
 		return 0, ErrNotFound
 	}
-	if err != nil {
-		return 0, err
-	}
+	// Step 4: the parent must continue the current head; a first publication
+	// requires an empty server, so two simultaneous roots cannot fork.
 	var head, group string
 	err = tx.QueryRowContext(ctx, "SELECT g.id,g.group_id FROM generations g JOIN meta m ON m.key='head' AND m.value=g.id").Scan(&head, &group)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
 	if (head != "" && (group != s.GroupID || !s.Parent.Valid || s.Parent.String != head)) || (head == "" && s.Parent.Valid) {
-		return 0, ErrConflict
+		return 0, ErrGenerationConflict
 	}
+	// Step 5: all blocks 0..blockCount-1 must be staged.
 	var count, max int
 	if err = tx.QueryRowContext(ctx, "SELECT count(*),COALESCE(max(idx),-1) FROM blocks WHERE staging=?", id).Scan(&count, &max); err != nil {
 		return 0, err
 	}
 	if blockCount < 0 || blockCount > 256 || count != blockCount || max != blockCount-1 {
-		return 0, ErrConflict
+		return 0, ErrStagingIncomplete
 	}
 	rev, err = nextRevision(ctx, tx)
 	if err != nil {
@@ -346,7 +378,29 @@ func (r *Repository) Packets(ctx context.Context, generation string, after, revi
 	if limit < 1 || limit > 1000 {
 		return nil, fmt.Errorf("packet page limit must be 1..1000")
 	}
-	rows, err := r.db.QueryContext(ctx, "SELECT seq,generation,object_id,device,body,created_at,revision FROM packets WHERE generation=? AND seq>? AND revision<=? ORDER BY seq LIMIT ?", generation, after, revision, limit)
+	return r.packetsQuery(ctx, "SELECT seq,generation,object_id,device,body,created_at,revision FROM packets WHERE generation=? AND seq>? AND revision<=? ORDER BY seq LIMIT ?", generation, after, revision, limit)
+}
+
+// PacketsPage reads one generation bounded by an inspected revision and a
+// sequence cursor, optionally hiding the requesting device's own packets
+// (§3.2 excludeOwn). Holes from excluded packets are expected: the client
+// tracks concrete ids (§3.1).
+func (r *Repository) PacketsPage(ctx context.Context, generation string, after, upTo int64, excludeDevice string, limit int) ([]Packet, error) {
+	if limit < 1 || limit > 1000 {
+		return nil, fmt.Errorf("packet page limit must be 1..1000")
+	}
+	query := "SELECT seq,generation,object_id,device,body,created_at,revision FROM packets WHERE generation=? AND seq>? AND revision<=?"
+	args := []any{generation, after, upTo}
+	if excludeDevice != "" {
+		query += " AND device<>?"
+		args = append(args, excludeDevice)
+	}
+	args = append(args, limit)
+	return r.packetsQuery(ctx, query+" ORDER BY seq LIMIT ?", args...)
+}
+
+func (r *Repository) packetsQuery(ctx context.Context, query string, args ...any) ([]Packet, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -360,4 +414,71 @@ func (r *Repository) Packets(ctx context.Context, generation string, after, revi
 		ps = append(ps, p)
 	}
 	return ps, rows.Err()
+}
+
+// Revision is the monotonic dataset counter; it moves on every packet write,
+// head change and dataset deletion (§3.1).
+func (r *Repository) Revision(ctx context.Context) (int64, error) {
+	var v int64
+	err := r.db.QueryRowContext(ctx, "SELECT CAST(value AS INTEGER) FROM meta WHERE key='revision'").Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return v, err
+}
+
+// Dataset returns the current head together with its ancestor chain, oldest
+// first, excluding the head itself. ErrNotFound means the server is empty.
+// A torn chain (concurrent deletion) also reports ErrNotFound so callers can
+// answer with the empty dataset.
+func (r *Repository) Dataset(ctx context.Context) (Head, []string, error) {
+	h, err := r.Head(ctx)
+	if err != nil {
+		return Head{}, nil, err
+	}
+	ancestors := []string{}
+	next := h.Parent
+	for next.Valid {
+		ancestors = append(ancestors, next.String)
+		if err = r.db.QueryRowContext(ctx, "SELECT parent FROM generations WHERE id=?", next.String).Scan(&next); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return Head{}, nil, ErrNotFound
+			}
+			return Head{}, nil, err
+		}
+		if len(ancestors) > 10000 {
+			return Head{}, nil, fmt.Errorf("generation chain is too long")
+		}
+	}
+	// The walk collected nearest-first; the wire wants the oldest first.
+	for i, j := 0, len(ancestors)-1; i < j; i, j = i+1, j-1 {
+		ancestors[i], ancestors[j] = ancestors[j], ancestors[i]
+	}
+	return h, ancestors, nil
+}
+
+// DeleteDataset removes the server copy of the dataset in one transaction and
+// bumps the revision so long polls wake (§3.2 DELETE /v1/dataset). Uncommitted
+// stagings are removed as well; their owners restart the publication.
+func (r *Repository) DeleteDataset(ctx context.Context) (int64, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, query := range []string{
+		"DELETE FROM packets",
+		"DELETE FROM generations",
+		"DELETE FROM stagings",
+		"DELETE FROM meta WHERE key='head'",
+	} {
+		if _, err = tx.ExecContext(ctx, query); err != nil {
+			return 0, err
+		}
+	}
+	rev, err := nextRevision(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	return rev, tx.Commit()
 }

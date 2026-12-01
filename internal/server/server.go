@@ -1,4 +1,5 @@
-// Package server serves the public discovery and health endpoints.
+// Package server serves the health, discovery and data endpoints of the
+// Plasma Sync HTTP API v1.
 package server
 
 import (
@@ -6,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -18,48 +18,15 @@ const ShutdownTimeout = 15 * time.Second
 
 type Pinger interface{ PingContext(context.Context) error }
 
-func Handler(db Pinger, version string) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if db.PingContext(ctx) != nil {
-			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		writeJSON(w, map[string]string{"status": "ok"})
-	})
-	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, struct {
-			Name     string `json:"name"`
-			Version  string `json:"version"`
-			Protocol int    `json:"protocol"`
-		}{"plasma-sync", version, 1})
-	})
-	return limitBody(mux)
-}
-
 func writeJSON(w http.ResponseWriter, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(value)
+	writeJSONStatus(w, http.StatusOK, value)
 }
 
-func limitBody(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
-		// These endpoints do not consume a body. Drain it here to enforce the limit
-		// for chunked requests too, without allocating a body-sized buffer.
-		if _, err := io.Copy(io.Discard, r.Body); err != nil {
-			var maxErr *http.MaxBytesError
-			if errors.As(err, &maxErr) {
-				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			} else {
-				http.Error(w, "invalid request body", http.StatusBadRequest)
-			}
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+// writeJSONStatus writes one UTF-8 JSON response with an explicit status.
+func writeJSONStatus(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
 }
 
 func New(addr string, handler http.Handler, logger *slog.Logger) *http.Server {

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -17,35 +16,22 @@ type pinger struct{ err error }
 
 func (p pinger) PingContext(context.Context) error { return p.err }
 
-func TestEndpoints(t *testing.T) {
-	h := Handler(pinger{}, "test-version")
-	for _, tc := range []struct {
-		method, path, body string
-		status             int
-		want               string
-	}{
-		{"GET", "/healthz", "", 200, "{\"status\":\"ok\"}\n"},
-		{"GET", "/v1/info", "", 200, "{\"name\":\"plasma-sync\",\"version\":\"test-version\",\"protocol\":1}\n"},
-		{"POST", "/healthz", "", 405, ""}, {"GET", "/v1/dataset", "", 404, ""},
-		{"GET", "/healthz", strings.Repeat("x", int(MaxBodyBytes)+1), 413, ""},
-	} {
-		t.Run(tc.method+tc.path+http.StatusText(tc.status), func(t *testing.T) {
-			r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
-			r.ContentLength = -1
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, r)
-			if w.Code != tc.status {
-				t.Fatalf("status %d", w.Code)
-			}
-			if tc.want != "" && (w.Body.String() != tc.want || w.Header().Get("Content-Type") != "application/json") {
-				t.Fatal(w.Body.String())
-			}
-		})
+func TestHealthz(t *testing.T) {
+	h, _, _ := openAPI(t, nil)
+	r := do(h, "GET", "/healthz", "", nil)
+	if r.status != 200 || r.body.String() != "{\"status\":\"ok\"}\n" || r.header.Get("Content-Type") != "application/json" {
+		t.Fatalf("status %d: %s", r.status, r.body.String())
 	}
-	w := httptest.NewRecorder()
-	Handler(pinger{errors.New("offline")}, "dev").ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
-	if w.Code != 503 {
-		t.Fatal(w.Code)
+	// Method and body rules from S1 still hold.
+	if r := do(h, "POST", "/healthz", "", nil); r.status != http.StatusMethodNotAllowed {
+		t.Fatal(r.status)
+	}
+	if r := do(h, "GET", "/healthz", "", []byte(strings.Repeat("x", int(MaxBodyBytes)+1))); r.status != http.StatusRequestEntityTooLarge {
+		t.Fatal(r.status)
+	}
+	broken := Handler(Dependencies{DB: pinger{errors.New("offline")}, Auth: &fakeAuth{}, Version: "dev"})
+	if r := do(broken, "GET", "/healthz", "", nil); r.status != http.StatusServiceUnavailable {
+		t.Fatal(r.status)
 	}
 }
 

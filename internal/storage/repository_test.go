@@ -347,6 +347,118 @@ func TestConcurrentCAS(t *testing.T) {
 	}
 }
 
+func TestDatasetDeleteAndPacketsPage(t *testing.T) {
+	r, _ := testRepo(t)
+	if _, _, err := r.Dataset(testCtx); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, err := r.Revision(testCtx); err != nil {
+		t.Fatal(err)
+	}
+	seed(t, r)
+	h, ancestors, err := r.Dataset(testCtx)
+	must(t, err)
+	if h.Generation != "gen" || len(ancestors) != 0 {
+		t.Fatal(h, ancestors)
+	}
+	advanceHead(t, r, 1)
+	h, ancestors, err = r.Dataset(testCtx)
+	must(t, err)
+	if len(ancestors) != 1 || ancestors[0] != "gen" || h.Parent.String != "gen" {
+		t.Fatal(h, ancestors)
+	}
+	_, err = r.AppendPacket(testCtx, Packet{Generation: "gen2", ObjectID: "a", Device: "device", Body: []byte(`{"a":1}`), CreatedAt: 5})
+	must(t, err)
+	_, err = r.AppendPacket(testCtx, Packet{Generation: "gen2", ObjectID: "b", Device: "device", Body: []byte(`{"b":1}`), CreatedAt: 6})
+	must(t, err)
+	own, err := r.PacketsPage(testCtx, "gen2", 0, 100, "", 10)
+	must(t, err)
+	if len(own) != 2 {
+		t.Fatal(own)
+	}
+	hidden, err := r.PacketsPage(testCtx, "gen2", 0, 100, "device", 10)
+	must(t, err)
+	if len(hidden) != 0 {
+		t.Fatal(hidden)
+	}
+	rev, err := r.DeleteDataset(testCtx)
+	must(t, err)
+	if rev != 5 {
+		t.Fatal(rev)
+	}
+	if _, _, err := r.Dataset(testCtx); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if again, err := r.Revision(testCtx); err != nil || again != rev {
+		t.Fatal(again, err)
+	}
+	var n int
+	must(t, r.db.QueryRow("SELECT count(*) FROM packets").Scan(&n))
+	if n != 0 {
+		t.Fatal(n)
+	}
+	must(t, r.db.QueryRow("SELECT count(*) FROM blocks").Scan(&n))
+	if n != 0 {
+		t.Fatal(n)
+	}
+	// A missing staging is reported inside the write transaction.
+	if err := r.PutBlock(testCtx, "gone", 0, []byte("x")); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+}
+
+func TestCommitConflictTypes(t *testing.T) {
+	r, _ := testRepo(t)
+	seed(t, r)
+	// Step 2: the generation already exists with another staging; the check
+	// fires before CAS, whatever expectedRevision claims (§3.2 step order).
+	must(t, r.CreateStaging(testCtx, Staging{ID: "other", GroupID: "group", Generation: "gen", Parent: sql.NullString{String: "gen", Valid: true}, CreatedBy: "device", CreatedAt: 6}))
+	if _, err := r.Commit(testCtx, "other", 1, 0, 6); !errors.Is(err, ErrGenerationConflict) {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit(testCtx, "other", 0, 0, 6); !errors.Is(err, ErrGenerationConflict) {
+		t.Fatal(err)
+	}
+	// A missing staging with a current CAS value is staging_expired, and a
+	// stale CAS value wins over the missing staging (§3.2 step order).
+	if _, err := r.Commit(testCtx, "gone", 1, 0, 6); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit(testCtx, "gone", 0, 0, 6); !errors.Is(err, ErrRevisionMismatch) {
+		t.Fatal(err)
+	}
+	// Stale CAS on a valid fresh staging is revision_mismatch.
+	must(t, r.CreateStaging(testCtx, Staging{ID: "fresh", GroupID: "group", Generation: "freshgen", Parent: sql.NullString{String: "gen", Valid: true}, CreatedBy: "device", CreatedAt: 7}))
+	if _, err := r.Commit(testCtx, "fresh", 0, 0, 7); !errors.Is(err, ErrRevisionMismatch) {
+		t.Fatal(err)
+	}
+	// Incomplete blocks with a current CAS value is staging_incomplete.
+	if _, err := r.Commit(testCtx, "fresh", 1, 1, 7); !errors.Is(err, ErrStagingIncomplete) {
+		t.Fatal(err)
+	}
+}
+
+func TestCommitCreateOnlyIfEmpty(t *testing.T) {
+	r, _ := testRepo(t)
+	// A parent on the empty server is a fork attempt: it must conflict so two
+	// simultaneous first publications cannot both win (§3.2 step 4).
+	hash := sha256.Sum256([]byte("x"))
+	must(t, r.CreateDevice(testCtx, Device{ID: "device", Name: "TV", TokenHash: hash[:], CreatedAt: 1}))
+	must(t, r.CreateStaging(testCtx, Staging{ID: "root", GroupID: "group", Generation: "rootgen", Parent: sql.NullString{String: "oldgen", Valid: true}, CreatedBy: "device", CreatedAt: 2}))
+	if _, err := r.Commit(testCtx, "root", 0, 0, 3); !errors.Is(err, ErrGenerationConflict) {
+		t.Fatal(err)
+	}
+	// The same staging without a parent is the allowed first publication.
+	if _, err := r.db.Exec("UPDATE stagings SET parent=NULL WHERE id='root'"); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := r.Commit(testCtx, "root", 0, 0, 3)
+	must(t, err)
+	if rev != 1 {
+		t.Fatal(rev)
+	}
+}
+
 func TestKilledWriter(t *testing.T) {
 	if dir := os.Getenv("PLASMA_TEST_KILL_DIR"); dir != "" {
 		db, err := Open(testCtx, dir)
