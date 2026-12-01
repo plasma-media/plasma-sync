@@ -20,20 +20,22 @@ import (
 // Dependencies wires the endpoints. DB only serves /healthz; Repo owns the
 // dataset. Auth comes from S4 in production and from fakes in tests.
 type Dependencies struct {
-	DB      Pinger
-	Repo    *storage.Repository
-	Auth    Authenticator
-	Version string
-	Limits  Limits
-	Quota   *Quota
-	Watch   *Watcher
-	Logger  *slog.Logger
+	DB         Pinger
+	Repo       *storage.Repository
+	Auth       Authenticator
+	Version    string
+	Limits     Limits
+	Quota      *Quota
+	Watch      *Watcher
+	Logger     *slog.Logger
+	TrustProxy bool
 }
 
 type api struct {
 	dep           Dependencies
 	polls         pollers
 	limiter       *tokenLimiter
+	logins        loginLimiter
 	serverIDCache atomic.Pointer[string]
 }
 
@@ -64,6 +66,10 @@ func Handler(d Dependencies) http.Handler {
 	}
 	a := &api{dep: d, polls: newPollers(), limiter: newTokenLimiter(d.Limits)}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/setup", dispatch("POST", map[string]http.HandlerFunc{http.MethodPost: a.setup}))
+	mux.HandleFunc("/v1/login", dispatch("POST", map[string]http.HandlerFunc{http.MethodPost: a.login}))
+	mux.HandleFunc("/v1/devices", dispatch("GET", map[string]http.HandlerFunc{http.MethodGet: a.authRoute(a.devices)}))
+	mux.HandleFunc("/v1/devices/{id}", dispatch("DELETE, PATCH", map[string]http.HandlerFunc{http.MethodDelete: a.authRoute(a.device), http.MethodPatch: a.authRoute(a.device)}))
 	mux.HandleFunc("/healthz", dispatch("GET, HEAD", map[string]http.HandlerFunc{http.MethodGet: a.health}))
 	mux.HandleFunc("/v1/info", dispatch("GET, HEAD", map[string]http.HandlerFunc{http.MethodGet: a.info}))
 	mux.HandleFunc("/v1/dataset", dispatch("GET, DELETE", map[string]http.HandlerFunc{
@@ -102,7 +108,9 @@ func (a *api) serverID(ctx context.Context) (string, error) {
 
 func (a *api) internal(w http.ResponseWriter, r *http.Request, err error) {
 	if a.dep.Logger != nil {
-		a.dep.Logger.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		// Raw URLs and database errors may contain attacker-supplied secrets.
+		// Route patterns identify the failing operation without echoing input.
+		a.dep.Logger.Error("request failed", "method", r.Method, "route", r.Pattern)
 	}
 	writeProblem(w, http.StatusInternalServerError, CodeInternal, "internal error")
 }

@@ -127,6 +127,18 @@ func (r *Repository) RevokeDevice(ctx context.Context, id string, at int64) erro
 	return err
 }
 
+func (r *Repository) RenameDevice(ctx context.Context, id, name string) error {
+	res, err := r.db.ExecContext(ctx, "UPDATE devices SET name=? WHERE id=?", name, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
 type Staging struct {
 	ID, GroupID, Generation, CreatedBy string
 	Parent                             sql.NullString

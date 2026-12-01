@@ -5,11 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 )
@@ -217,83 +215,60 @@ func TestLongPollSlotReleasedEarly(t *testing.T) {
 // Regression for the review finding on inconsistent revision/head
 // composition.
 func TestConsecutiveCommitsAnswerOwnCut(t *testing.T) {
-	const iterations = 60
-	const hammers = 4
-	for i := 0; i < iterations; i++ {
-		h, _, _ := openAPI(t, func(d *Dependencies, dir string) {
-			d.Limits.RequestsPerSecondPerToken = 1000000
-		})
-		if r := publish(t, h, "pss-one", "g1", "root", nil, []string{"s"}, 0); r.status != http.StatusCreated {
-			t.Fatalf("root: %d %s", r.status, r.body.String())
+	db, repo, auth, dir := stack(t)
+	watchA := NewWatcher()
+	hA := buildHandler(db, repo, auth, dir, func(d *Dependencies, _ string) { d.Watch = watchA })
+	hB := buildHandler(db, repo, auth, dir, nil)
+	if r := publish(t, hB, "pss-one", "g1", "root", nil, []string{"s"}, 0); r.status != 201 {
+		t.Fatal(r.status)
+	}
+	a := stage(t, hA, "pss-one", "g1", "a", strPtr("root"))
+	b := stage(t, hB, "pss-two", "g1", "b", strPtr("a"))
+	watchA.mu.Lock()
+	locked := true
+	answer := make(chan response, 1)
+	body := mustJSON(t, commitRequest{Staging: a, BlockCount: 0, ExpectedRevision: 1})
+	go func() { answer <- do(hA, "POST", "/v1/dataset/head", "pss-one", body) }()
+	defer func() {
+		if locked {
+			watchA.mu.Unlock()
 		}
-		aGen := fmt.Sprintf("a-%d", i)
-		aStaging := stage(t, h, "pss-one", "g1", aGen, strPtr("root"))
-		if r := do(h, "PUT", "/v1/stagings/"+aStaging+"/blocks/0", "pss-one", []byte("a")); r.status != http.StatusCreated {
-			t.Fatalf("a block: %d", r.status)
+		select {
+		case <-answer:
+		case <-time.After(2 * time.Second):
+			t.Error("commit A did not finish")
 		}
-		answerA := make(chan response, 1)
-		go func() {
-			answerA <- do(h, "POST", "/v1/dataset/head", "pss-one", mustJSON(t, commitRequest{Staging: aStaging, BlockCount: 1, ExpectedRevision: 1}))
-		}()
-		// The hammers keep waiting for revision 2 and continue the chain at
-		// revision 3 as soon as one of them acquires the connection.
-		landed := make(chan response, hammers)
-		var stop sync.Mutex
-		stopped := false
-		var wg sync.WaitGroup
-		for hj := 0; hj < hammers; hj++ {
-			bGen := fmt.Sprintf("b-%d-%d", i, hj)
-			bStaging := stage(t, h, "pss-one", "g1", bGen, strPtr(aGen))
-			if r := do(h, "PUT", "/v1/stagings/"+bStaging+"/blocks/0", "pss-one", []byte("b")); r.status != http.StatusCreated {
-				t.Fatalf("b block: %d", r.status)
-			}
-			wg.Add(1)
-			go func(stagingID string) {
-				defer wg.Done()
-				for attempt := 0; attempt < 20000; attempt++ {
-					stop.Lock()
-					s := stopped
-					stop.Unlock()
-					if s {
-						return
-					}
-					r := do(h, "POST", "/v1/dataset/head", "pss-one", mustJSON(t, commitRequest{Staging: stagingID, BlockCount: 1, ExpectedRevision: 2}))
-					if r.status == http.StatusCreated {
-						stop.Lock()
-						stopped = true
-						stop.Unlock()
-						landed <- r
-						return
-					}
-					if r.status != http.StatusPreconditionFailed && r.status != http.StatusConflict {
-						t.Errorf("hammer answered %d: %s", r.status, r.body.String())
-						return
-					}
-				}
-			}(bStaging)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		rev, err := repo.Revision(context.Background())
+		if err != nil {
+			t.Fatal(err)
 		}
-		go func() { wg.Wait(); close(landed) }()
-		answerB, ok := <-landed
-		if !ok {
-			t.Fatalf("iteration %d: no successor landed", i)
+		if rev == 2 {
+			break
 		}
-		rA := <-answerA
-		if rA.status != http.StatusCreated {
-			t.Fatalf("iteration %d: A answered %d: %s", i, rA.status, rA.body.String())
+		if time.Now().After(deadline) {
+			t.Fatal("A did not commit")
 		}
-		// A's answer must describe its own publication: its head with its own
-		// revision, never a successor's head mixed with revision 2.
-		var dA datasetResponse
-		decodeJSON(t, rA, &dA)
-		if dA.Revision != 2 || dA.Head == nil || dA.Head.Generation != aGen || dA.Head.Parent == nil || *dA.Head.Parent != "root" {
-			t.Fatalf("iteration %d: inconsistent answer for A: %+v", i, dA)
-		}
-		// The successor's answer is its own cut as well.
-		var dB datasetResponse
-		decodeJSON(t, answerB, &dB)
-		if dB.Revision != 3 || dB.Head == nil || dB.Head.Parent == nil || *dB.Head.Parent != aGen {
-			t.Fatalf("iteration %d: inconsistent answer for the successor: %+v", i, dB)
-		}
-		wg.Wait()
+		time.Sleep(time.Millisecond)
+	}
+	rB := do(hB, "POST", "/v1/dataset/head", "pss-two", mustJSON(t, commitRequest{Staging: b, BlockCount: 0, ExpectedRevision: 2}))
+	if rB.status != 201 {
+		t.Fatalf("B: %d %s", rB.status, rB.body.String())
+	}
+	watchA.mu.Unlock()
+	locked = false
+	rA := <-answer
+	answer <- rA // leave completion evidence for unconditional cleanup
+	var d datasetResponse
+	decodeJSON(t, rA, &d)
+	if rA.status != 201 || d.Revision != 2 || d.Head == nil || d.Head.Generation != "a" || d.Head.Parent == nil || *d.Head.Parent != "root" {
+		t.Fatalf("inconsistent A: %d %+v", rA.status, d)
+	}
+	var next datasetResponse
+	decodeJSON(t, rB, &next)
+	if next.Revision != 3 || next.Head == nil || next.Head.Generation != "b" {
+		t.Fatalf("inconsistent B: %+v", next)
 	}
 }
