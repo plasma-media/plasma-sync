@@ -29,6 +29,7 @@ type Dependencies struct {
 	Watch      *Watcher
 	Logger     *slog.Logger
 	TrustProxy bool
+	PublicURL  string
 }
 
 type api struct {
@@ -107,6 +108,10 @@ func (a *api) serverID(ctx context.Context) (string, error) {
 }
 
 func (a *api) internal(w http.ResponseWriter, r *http.Request, err error) {
+	if revokedRequest(r) {
+		unauthorized(w, CodeRevoked, "the device token was revoked")
+		return
+	}
 	if a.dep.Logger != nil {
 		// Raw URLs and database errors may contain attacker-supplied secrets.
 		// Route patterns identify the failing operation without echoing input.
@@ -340,6 +345,10 @@ func (a *api) changes(w http.ResponseWriter, r *http.Request, ctx context.Contex
 	for {
 		select {
 		case <-ch:
+			if revokedRequest(r) {
+				unauthorized(w, CodeRevoked, "the device token was revoked")
+				return
+			}
 			if rev, err = a.dep.Repo.Revision(ctx); err != nil {
 				a.internal(w, r, err)
 				return
@@ -349,6 +358,10 @@ func (a *api) changes(w http.ResponseWriter, r *http.Request, ctx context.Contex
 				return
 			}
 		case <-timer.C:
+			if revokedRequest(r) {
+				unauthorized(w, CodeRevoked, "the device token was revoked")
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case <-ctx.Done():

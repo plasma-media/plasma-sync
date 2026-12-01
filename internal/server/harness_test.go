@@ -125,6 +125,9 @@ type response struct {
 
 func do(h http.Handler, method, path, token string, body []byte) response {
 	r := httptest.NewRequest(method, path, bytes.NewReader(body))
+	if method == "POST" || method == "PATCH" {
+		r.Header.Set("Content-Type", "application/json")
+	}
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}

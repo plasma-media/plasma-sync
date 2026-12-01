@@ -41,3 +41,29 @@ func TestSecretsNeverLogged(t *testing.T) {
 		t.Fatal(logged)
 	}
 }
+
+func TestDictionaryPasswordDoesNotChangeLogShape(t *testing.T) {
+	var baseline string
+	for _, password := range []string{"plasma", "sync", "listening", "a", "[REDACTED]", "unrelated-password"} {
+		var out bytes.Buffer
+		logger := New(&out, []string{"PLASMA_SYNC_PASSWORD=" + password})
+		logger.Info("plasma-sync listening", "addr", "127.0.0.1:8080", "version", "dev")
+		logger.Error("error "+password, "error", fmt.Errorf("failure %s", password))
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		var normalized []any
+		for _, line := range lines {
+			var event map[string]any
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatal(err)
+			}
+			delete(event, "time")
+			normalized = append(normalized, event)
+		}
+		value, _ := json.Marshal(normalized)
+		if baseline == "" {
+			baseline = string(value)
+		} else if string(value) != baseline {
+			t.Fatal("dictionary oracle changes log shape", password, string(value), baseline)
+		}
+	}
+}

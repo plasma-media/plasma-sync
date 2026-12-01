@@ -84,6 +84,7 @@ func run() error {
 		Watch:      server.NewWatcher(),
 		Logger:     logger,
 		TrustProxy: c.TrustProxy,
+		PublicURL:  c.PublicURL,
 	})
 	go func() {
 		ticker := time.NewTicker(time.Hour)

@@ -199,8 +199,8 @@ func TestLoginLimiterIPGlobalExponentialAndProxy(t *testing.T) {
 	if delay, ok := l.reserve("a", now); ok || delay != time.Second {
 		t.Fatal(delay, ok)
 	}
-	if _, ok := l.reserve("b", now); ok {
-		t.Fatal("no global admission limit")
+	if _, ok := l.reserve("b", now); !ok {
+		t.Fatal("another IP blocked")
 	}
 	for i := 0; i < 6; i++ {
 		now = now.Add(time.Minute)
@@ -220,13 +220,13 @@ func TestLoginLimiterIPGlobalExponentialAndProxy(t *testing.T) {
 		}
 		l.result(ip, now, false)
 	}
-	if delay, ok := l.reserve("fresh", now); ok || delay <= 100*time.Millisecond {
-		t.Fatal("no global failure backoff", delay)
+	if delay, ok := l.reserve("fresh", now); !ok || delay != 0 {
+		t.Fatal("global failure lockout", delay)
 	}
 	r := httptest.NewRequest("POST", "/v1/login", nil)
 	r.RemoteAddr = "192.168.1.3:42"
 	r.Header.Set("X-Forwarded-For", "203.0.113.1, 10.0.0.1")
-	if clientIP(r, false) != "192.168.1.3" || clientIP(r, true) != "203.0.113.1" {
+	if clientIP(r, false) != "192.168.1.3" || clientIP(r, true) != "10.0.0.1" {
 		t.Fatal("proxy trust")
 	}
 	r.Header.Set("X-Forwarded-For", "invalid")

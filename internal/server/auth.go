@@ -30,8 +30,21 @@ var (
 
 // TokenAuthenticator verifies the SHA-256 of the wire token against the
 // devices table and registers cancellation for in-flight access grants.
+type deviceRepository interface {
+	DeviceByTokenHash(context.Context, []byte) (storage.Device, error)
+	TouchDevice(context.Context, string, int64) error
+	RevokeDevice(context.Context, string, int64) error
+	Devices(context.Context) ([]storage.Device, error)
+}
+type grantContextKey struct{}
+
+func revokedRequest(r *http.Request) bool {
+	ctx, _ := r.Context().Value(grantContextKey{}).(context.Context)
+	return ctx != nil && ctx.Err() != nil && r.Context().Err() == nil
+}
+
 type TokenAuthenticator struct {
-	Repo   *storage.Repository
+	Repo   deviceRepository
 	mu     sync.Mutex
 	active map[string]map[*context.CancelFunc]struct{}
 }
@@ -141,6 +154,7 @@ func (a *api) authRoute(h func(http.ResponseWriter, *http.Request, context.Conte
 			return
 		}
 		defer a.limiter.release(device)
+		r = r.WithContext(context.WithValue(r.Context(), grantContextKey{}, ctx))
 		h(w, r, ctx, device)
 	}
 }

@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,67 +40,77 @@ type loginBucket struct {
 	next, seen time.Time
 }
 type loginLimiter struct {
-	mu     sync.Mutex
-	ips    map[string]*loginBucket
-	global loginBucket
+	mu       sync.Mutex
+	ips      map[string]*loginBucket
+	credits  float64
+	refilled time.Time
 }
 
-// Reserve before hashing, including successful logins, to bound expensive work.
-// Unknown IPs cannot grow memory past 4096 buckets; live buckets are not evicted.
+// Global smoothing has a bounded burst and no failure-derived lockout.
 func (l *loginLimiter) reserve(ip string, now time.Time) (time.Duration, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.ips == nil {
 		l.ips = map[string]*loginBucket{}
-	}
-	for key, b := range l.ips {
-		if now.Sub(b.seen) > 15*time.Minute && now.After(b.next) {
-			delete(l.ips, key)
-		}
+		l.credits = 10
+		l.refilled = now
 	}
 	b := l.ips[ip]
+	if b != nil && now.Before(b.next) {
+		b.seen = now
+		return b.next.Sub(now), false
+	}
+	l.credits += now.Sub(l.refilled).Seconds() * 10
+	if l.credits > 10 {
+		l.credits = 10
+	}
+	l.refilled = now
+	if l.credits < 1 {
+		return 100 * time.Millisecond, false
+	}
+	l.credits--
 	if b == nil {
 		if len(l.ips) >= 4096 {
-			return time.Minute, false
+			var oldest string
+			var age time.Time
+			for key, v := range l.ips {
+				if oldest == "" || v.seen.Before(age) {
+					oldest = key
+					age = v.seen
+				}
+			}
+			delete(l.ips, oldest)
 		}
 		b = &loginBucket{}
 		l.ips[ip] = b
 	}
+	if now.Sub(b.seen) > 15*time.Minute {
+		b.failures = 0
+	}
 	b.seen = now
-	retry := b.next.Sub(now)
-	if g := l.global.next.Sub(now); g > retry {
-		retry = g
-	}
-	if retry > 0 {
-		return retry, false
-	}
 	b.next = now.Add(time.Second)
-	l.global.next = now.Add(100 * time.Millisecond)
 	return 0, true
 }
 func (l *loginLimiter) result(ip string, now time.Time, success bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	b := l.ips[ip]
-	for _, item := range []struct {
-		b         *loginBucket
-		threshold uint
-	}{{b, 0}, {&l.global, 10}} {
-		if success {
-			item.b.failures = 0
-			continue
-		}
-		if item.b.failures < item.threshold+6 {
-			item.b.failures++
-		}
-		if item.b.failures > item.threshold {
-			item.b.next = now.Add(time.Second * time.Duration(1<<(item.b.failures-item.threshold-1)))
-		}
+	if b == nil {
+		return
 	}
+	if success {
+		b.failures = 0
+		return
+	}
+	if b.failures < 6 {
+		b.failures++
+	}
+	b.next = now.Add(time.Second * time.Duration(1<<(b.failures-1)))
 }
 func clientIP(r *http.Request, trust bool) string {
 	if trust {
-		if ip := net.ParseIP(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0])); ip != nil {
+		values := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+		if ip := net.ParseIP(strings.TrimSpace(values[len(values)-1])); ip != nil {
 			return ip.String()
 		}
 	}
@@ -113,6 +125,9 @@ func clientIP(r *http.Request, trust bool) string {
 }
 func (a *api) loginAdmission(w http.ResponseWriter, r *http.Request) (string, bool) {
 	ip := clientIP(r, a.dep.TrustProxy)
+	if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() == nil {
+		ip = parsed.Mask(net.CIDRMask(64, 128)).String() + "/64"
+	}
 	if retry, ok := a.logins.reserve(ip, time.Now()); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retry/time.Second)+1))
 		writeProblem(w, 429, CodeRateLimited, "login attempt limit exceeded")
@@ -133,7 +148,46 @@ func identityJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	}
 	return true
 }
+func (a *api) setupOriginAllowed(r *http.Request) bool {
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		return false
+	}
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.Trim(host, "[]")
+		ip := net.ParseIP(host)
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		allowed := host == "localhost" || ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+		if public, err := url.Parse(a.dep.PublicURL); err == nil && public.Host != "" && strings.EqualFold(public.Host, r.Host) {
+			allowed = true
+			scheme = public.Scheme
+		}
+		if !allowed {
+			return false
+		}
+		u, err := url.Parse(origin)
+		if err != nil || u.Scheme != scheme || !strings.EqualFold(u.Host, r.Host) || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return false
+		}
+	}
+	return r.Host != "" && !strings.ContainsAny(r.Host, " /\\")
+}
 func (a *api) setup(w http.ResponseWriter, r *http.Request) {
+	if !a.setupOriginAllowed(r) {
+		writeProblem(w, 403, "forbidden", "same-origin application/json required")
+		return
+	}
+
 	if _, err := a.dep.Repo.PasswordHash(r.Context()); err == nil {
 		writeProblem(w, 409, "already_setup", "server password is already set")
 		return
@@ -214,7 +268,12 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSONStatus(w, 201, map[string]string{"token": token, "deviceId": id})
+	serverID, err := a.serverID(r.Context())
+	if err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	writeJSONStatus(w, 201, map[string]string{"token": token, "deviceId": id, "serverId": serverID})
 }
 func validDeviceName(name string) bool {
 	return utf8.ValidString(name) && strings.TrimSpace(name) != "" && len(name) <= 256
@@ -226,9 +285,10 @@ type deviceJSON struct {
 	CreatedAt  int64  `json:"createdAt"`
 	LastSeenAt *int64 `json:"lastSeenAt"`
 	RevokedAt  *int64 `json:"revokedAt"`
+	Current    bool   `json:"current"`
 }
 
-func (a *api) devices(w http.ResponseWriter, r *http.Request, ctx context.Context, _ string) {
+func (a *api) devices(w http.ResponseWriter, r *http.Request, ctx context.Context, current string) {
 	ds, err := a.dep.Repo.Devices(ctx)
 	if err != nil {
 		a.internal(w, r, err)
@@ -236,7 +296,7 @@ func (a *api) devices(w http.ResponseWriter, r *http.Request, ctx context.Contex
 	}
 	out := make([]deviceJSON, 0, len(ds))
 	for _, d := range ds {
-		v := deviceJSON{ID: d.ID, Name: d.Name, CreatedAt: d.CreatedAt}
+		v := deviceJSON{ID: d.ID, Name: d.Name, CreatedAt: d.CreatedAt, Current: d.ID == current}
 		if d.LastSeenAt.Valid {
 			n := d.LastSeenAt.Int64
 			v.LastSeenAt = &n
@@ -248,7 +308,7 @@ func (a *api) devices(w http.ResponseWriter, r *http.Request, ctx context.Contex
 		out = append(out, v)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, map[string]any{"devices": out})
+	writeJSON(w, out)
 }
 func (a *api) device(w http.ResponseWriter, r *http.Request, ctx context.Context, _ string) {
 	var err error

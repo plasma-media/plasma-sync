@@ -25,12 +25,18 @@ import (
 type adminListener struct {
 	net.Listener
 	lock *os.File
+	dir  *os.File
 	once sync.Once
 }
 
 func (l *adminListener) Close() error {
 	var err error
-	l.once.Do(func() { err = l.Listener.Close(); _ = unix.Flock(int(l.lock.Fd()), unix.LOCK_UN); _ = l.lock.Close() })
+	l.once.Do(func() {
+		err = l.Listener.Close()
+		_ = l.dir.Close()
+		_ = unix.Flock(int(l.lock.Fd()), unix.LOCK_UN)
+		_ = l.lock.Close()
+	})
 	return err
 }
 
@@ -58,13 +64,23 @@ func adminListen(dir string, auth *server.TokenAuthenticator) (net.Listener, err
 		lock.Close()
 		return nil, statErr
 	}
-	ln, err := net.Listen("unix", path)
+	directory, err := os.Open(dir)
 	if err != nil {
 		lock.Close()
+		return nil, err
+	}
+	// Linux resolves this short pathname through an open directory FD; the
+	// physical socket remains in data-dir, regardless of its absolute length.
+	shortPath := fmt.Sprintf("/proc/self/fd/%d/admin.sock", directory.Fd())
+	ln, err := net.Listen("unix", shortPath)
+	if err != nil {
+		lock.Close()
+		directory.Close()
 		return nil, fmt.Errorf("admin socket: %w", err)
 	}
 	if err = os.Chmod(path, 0600); err != nil {
 		ln.Close()
+		directory.Close()
 		lock.Close()
 		return nil, err
 	}
@@ -83,7 +99,7 @@ func adminListen(dir string, auth *server.TokenAuthenticator) (net.Listener, err
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
-	return &adminListener{Listener: ln, lock: lock}, nil
+	return &adminListener{Listener: ln, lock: lock, dir: directory}, nil
 }
 
 func identityCommand(ctx context.Context, dir string, args []string, in io.Reader, out io.Writer) error {
@@ -93,8 +109,14 @@ func identityCommand(ctx context.Context, dir string, args []string, in io.Reade
 	if args[0] == "devices" && args[1] == "revoke" {
 		path := filepath.Join(dir, "admin.sock")
 		if _, err := os.Lstat(path); err == nil {
+			directory, err := os.Open(dir)
+			if err != nil {
+				return err
+			}
+			defer directory.Close()
+			shortPath := fmt.Sprintf("/proc/self/fd/%d/admin.sock", directory.Fd())
 			tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", path)
+				return (&net.Dialer{}).DialContext(ctx, "unix", shortPath)
 			}}
 			defer tr.CloseIdleConnections()
 			client := &http.Client{Transport: tr, Timeout: 5 * time.Second}

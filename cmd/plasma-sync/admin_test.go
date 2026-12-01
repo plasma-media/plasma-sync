@@ -7,6 +7,7 @@ import (
 	"github.com/plasma-media/plasma-sync/internal/server"
 	"github.com/plasma-media/plasma-sync/internal/storage"
 	"golang.org/x/crypto/bcrypt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -87,4 +88,39 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatal("stale socket prevented restart", err)
 	}
 	restarted.Close()
+}
+
+func TestLongDataDirectorySupportsAdminSocket(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), strings.Repeat("long-directory-", 12))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := storage.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := storage.New(db)
+	token := sha256.Sum256([]byte("token"))
+	if err := repo.CreateDevice(t.Context(), storage.Device{ID: "tv", Name: "TV", TokenHash: token[:]}); err != nil {
+		t.Fatal(err)
+	}
+	auth := &server.TokenAuthenticator{Repo: repo}
+	ctx, _, err := auth.Authorize(t.Context(), "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := adminListen(dir, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := identityCommand(t.Context(), dir, []string{"devices", "revoke", "tv"}, nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("long-path revoke failed")
+	}
 }

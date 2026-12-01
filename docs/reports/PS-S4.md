@@ -1,127 +1,132 @@
-# PS-S4: пароль, устройства и mDNS
+# PS-S4: пароль, устройства и исправления ревью
 
-Дата: 2026-12-01. Основа: S1–S3 в main, проект `plasma-sync-server.md` §4,
-решение владельца 2026-12-01 (пароль + mDNS, без кодов подключения).
+Дата: 2026-12-01. Реализация S4: `6019897`; исправления выполнены по
+[PS-S4-review.md](PS-S4-review.md), коммит ревью `df1cef3`.
+Пароль + mDNS, без кодов подключения, поверх S1–S3.
 
-## Реализация
+## Текущее поведение
 
-- `PLASMA_SYNC_PASSWORD` при старте задаёт/заменяет bcrypt cost 12 в meta.
-  Без env публичный `POST /v1/setup {password}` устанавливает пароль один раз:
-  201, затем 409, включая гонку двух установок (атомарная вставка S2).
-  Пустой пароль и длина >72 **байт** запрещены; 72 байта принимаются.
-- `POST /v1/login {password,deviceName}` → 201 `{token,deviceId}`.
-  Токен: `pss_` + base64url без padding от 32 байт `crypto/rand`.
-  Независимый случайный deviceId относится к доступу, не к ядру синхронизации.
-  В БД только SHA-256 полного wire-токена; ответ `Cache-Control: no-store`.
-- Лимиты до bcrypt: 1 запрос/с на IP, глобально 10/с без burst; неудачи
-  экспоненциально увеличивают задержку IP 1…32 с; глобальный backoff 1…32 с
-  включается после десятой неудачи. 429 + целочисленный `Retry-After`.
-  Ввод, включая некорректный JSON, резервирует базовый лимит.
-  Успех сбрасывает неудачи; база лимита сохраняется. Память ограничена 4096 IP,
-  уборка после 15 минут неактивности; активные блокировки не вытесняются.
-  Состояние лимитов не сохраняется через рестарт.
-- IP по умолчанию из RemoteAddr, X-Forwarded-For игнорируется.
-  `PLASMA_SYNC_TRUST_PROXY=true` использует первый IP цепочки, если он валиден,
-  некорректный заголовок откатывается к RemoteAddr. Прокси должен сам заменять
-  заголовок; включение доверия на прямом публичном listener не предназначено.
-- Авторизованные `GET /v1/devices`, `PATCH /v1/devices/{id} {name}` и
-  `DELETE /v1/devices/{id}`. Имена непустые, UTF-8, ≤256 байт. Список содержит
-  id/name/createdAt/lastSeenAt/revokedAt, включая отозванные записи; хеши не выдаются.
-- Боевой `TokenAuthenticator` проверяет БД и регистрирует отмену под общей
-  блокировкой с durable revoke: нет окна между проверкой и подпиской.
-  Отзыв отменяет все активные контексты устройства; существующая ветка S3
-  завершает открытый poll с **401 revoked**, новые запросы также дают 401.
-  Контексты и записи подписок освобождаются при завершении запроса.
-- mDNS: `_plasma-sync._tcp.local.`, TXT только `protocol=1` и `serverId=…`.
-  Используется `grandcat/zeroconf.RegisterProxy` с **явными частными IP**, чтобы
-  интерфейс с одновременно частным и публичным IP не публиковал публичный адрес.
-  Только up/multicast, без loopback; RFC1918, IPv6 ULA и link-local. Учитывается
-  конкретный bind IP. Объявления снимаются при shutdown; частично созданные —
-  при ошибке. `PLASMA_SYNC_MDNS=false` выключает объявления; сбой mDNS не мешает HTTP.
-- CLI: `devices list`, `devices revoke ID`, `password set` (stdin, LF/CRLF
-  удаляется один раз). Для работающего сервера отзыв идёт через Unix socket
-  `admin.sock` 0600 и тот же Authenticator, а не через отдельный DB-only путь.
-  После штатной остановки возможен прямой offline revoke в БД. Недоступный
-  существующий socket — ошибка, без скрытого перехода к DB-only отзыву.
-  Эксклюзивный flock `admin.lock` предотвращает два сервера над одним каталогом
-  и позволяет безопасно убрать stale socket после SIGKILL на следующем старте.
-- `TestConsecutiveCommitsAnswerOwnCut` заменён: два handler над одной БД,
-  раздельные Watcher, блокировка `watchA.mu`, ожидание durable revision 2,
-  зависимый commit B, отпускание A. Проверяются собственные cut обоих ответов.
-  При любом выходе тест разблокирует watcher и дожидается goroutine A.
-- Ошибки HTTP логируют метод и шаблон маршрута; raw URL, тела и исходные ошибки
-  БД не логируются, поскольку могут содержать секретный пользовательский ввод.
-  Имеющийся env-redactor S1 сохранён.
+- Env `PLASMA_SYNC_PASSWORD` заменяет сохранённый bcrypt cost 12 при каждом
+  старте. Иначе `POST /v1/setup {password}` устанавливает его атомарно один раз:
+  201, затем 409. Длина 1–72 **байта**, включая UTF-8.
+- Setup требует `Content-Type: application/json` (charset допустим);
+  text/plain, отсутствие типа, чужой Origin и cross-site дают **403** до
+  установки пароля и расходования bcrypt. Origin сверяется с Host и схемой;
+  браузерный Host разрешён для частного IP/localhost либо точного
+  `PLASMA_SYNC_PUBLIC_URL`, в том числе за TLS-прокси. Это также отклоняет
+  rebinding на произвольный домен с совпадающими Origin/Host.
+  Небраузерным клиентам разрешено отсутствие Origin.
+- `POST /v1/login {password,deviceName}` → 201 `{token,deviceId,serverId}`.
+  Токен: 32 байта crypto/rand, base64url без padding, префикс pss_; в БД
+  только SHA-256 полного wire-токена. deviceId относится к доступу, а не к ядру.
+- `GET /v1/devices` → **массив** с
+  id/name/createdAt/lastSeenAt/revokedAt/**current**; current=true только для
+  вызывающего device grant. PATCH {name} и DELETE требуют bearer-токен.
+  Имена — непустые UTF-8 строки ≤256 байт, токены/хеши списком не выдаются.
+- Авторизация использует индексированный поиск SHA-256. Проверка устройства,
+  регистрация отмены и durable revoke сериализованы одним мьютексом.
+  Отзыв отменяет открытый long-poll с 401 revoked. Отмена storage-операции
+  авторизованного запроса также отображается в 401 revoked, а не в 500;
+  wake/timer в long-poll проверяют отзыв перед ответом.
+- Основной limiter по IP: 1 запрос/с, неудачи дают backoff 1…32 с.
+  Успех сбрасывает неудачи; 15 минут неактивности также сбрасывают их.
+  IPv6 группируется по /64. Глобальный token bucket — 10/с с burst 10,
+  **без глобального счётчика неудач**: один атакующий IP не замораживает вход
+  остальным. До 4096 бакетов, при заполнении LRU-вытеснение, отклонённые
+  глобальным smoothing запросы новых бакетов не создают. 429 + Retry-After.
+- Без TRUST_PROXY используется RemoteAddr. При TRUST_PROXY=true — крайний
+  **правый** IP всех строк XFF, включая несколько заголовков. Некорректный
+  последний адрес откатывается к RemoteAddr. Модель: один доверенный прокси,
+  прямой доступ к серверному порту закрыт; произвольная цепочка доверенных
+  CIDR не заявляется.
+- mDNS больше не использует wildcard responder из zeroconf.
+  Новый DNS-SD responder принимает IPv4/IPv6 ancillary ifIndex и проверяет
+  его **перед каждым ответом**, включая unicast. Source должен быть частным.
+  Интерфейсы up/multicast без loopback; наличие любого публичного global
+  unicast IP исключает интерфейс целиком, несмотря на IPv6 link-local.
+  A/AAAA ответа — только адреса входящего интерфейса. Иные интерфейсы не
+  получают ни serverId, ни внутренних адресов. TXT: protocol=1 и serverId.
+  Переключатель PLASMA_SYNC_MDNS=false сохранён; ошибка mDNS не останавливает HTTP.
+- Административный Unix socket остаётся в data-dir с правами 0600.
+  Listen/Dial на Linux используют короткий путь через открытый FD каталога:
+  /proc/self/fd/<fd>/admin.sock. Абсолютный data-dir длиннее sun_path
+  больше не ломает запуск и push-отзыв CLI. FD жив до закрытия listener;
+  flock и очистка stale socket сохранены.
+- Логирование больше не редактирует подстроки в зависимости от значения
+  env-пароля. Фиксированные сообщения и явно публичные поля
+  method/route/addr/version сохраняются; произвольные сообщения, ошибки,
+  вложенные объекты и секретные атрибуты заменяются **целиком** независимо
+  от пароля. Поэтому пароль plasma/sync/listening/a не меняет форму записи
+  о старте. Это сознательно сокращает детали произвольных ошибок.
+- Смена пароля через env или `password set` **сохраняет device grants**.
+  Пароль разрешает будущий login, устройства отзываются явно через devices.
+  Для компрометации всех разрешений нужно отозвать все устройства.
+  При следующем старте env снова перекрывает значение CLI; документировано
+  в README. CLI list/revoke и первичный детерминированный commit-тест сохранены.
 
-## Решение о смене пароля
+## Находка → тест → проверенная мутация
 
-Смена пароля **не отзывает токены**: пароль разрешает новые подключения,
-device grant — отдельное уже выданное разрешение. Это позволяет сменить пароль
-без массового отключения домашних ТВ. Потерянные/скомпрометированные устройства
-отзываются явно через список; при утечке всех разрешений нужно отозвать каждое.
-Поведение одинаково у env и CLI. Env имеет приоритет при следующем старте:
-после `password set` нужно также изменить/убрать старое значение env.
-Это и административные полномочия доступа к data-dir документированы в README.
+Все мутации запускались по одной в отдельных временных копиях; рабочие файлы
+не мутировались. **Все 16 мутаций дали FAIL нужного утверждения, не ошибку
+компиляции**. Первые 12 закрывают находки, последние 4 — выжившие мутации ревьюера.
 
-## Тесты и проверки
+| Находка | Regression-тест | Мутация и результат |
+| --- | --- | --- |
+| CSRF setup | TestSetupCSRF | Удалить CSRF gate → чужой text/plain ставит пароль с 201, FAIL |
+| Публичный интерфейс с link-local | TestInterfaceIngressIsolation | Не исключать public global unicast → pub0 включён через fe80, FAIL |
+| Wildcard unicast на публичном интерфейсе | TestInterfaceIngressIsolation | Игнорировать входящий ifIndex → public/unknown ingress раскрывает записи, FAIL |
+| Источник DNS вне частной сети | TestInterfaceIngressIsolation | Удалить фильтр source → ответ на 8.8.8.8, FAIL |
+| Переполнение IP-бакетов | TestAdmissionFloodDoesNotLockOtherIPs | Удалить LRU eviction → размер >4096, FAIL |
+| Глобальная блокировка входа одним IP | TestAdmissionFloodDoesNotLockOtherIPs | Блокировать другой IP при наличии первого → legitimate denied, FAIL |
+| serverId в login | TestLoginResponseContract | Убрать serverId → отсутствует identity сервера, FAIL |
+| current в devices и массив §3.2 | TestLoginResponseContract | current=false для всех → нет текущего устройства, FAIL |
+| XFF prefix spoof | TestLoginLimiterIPGlobalExponentialAndProxy; TestXFFRightmostAcrossHeaderLines | Брать values[0] → префикс атакующего принят, FAIL |
+| 500 при отмене grant | TestRevokedDataRouteReturns401; TestRevocationMapsStorageCancellationTo401 | Удалить mapping отмены в internal → data route 500 вместо 401, FAIL |
+| Длинный data-dir | TestLongDataDirectorySupportsAdminSocket | Bind напрямую по полному пути → invalid argument, FAIL |
+| Словарный oracle в логах | TestDictionaryPasswordDoesNotChangeLogShape | Вернуть password-dependent изменение фиксированного msg → разная форма логов, FAIL |
+| Перебор токенов через == | TestTokenUsesIndexedDigestLookup | Перебирать Devices и сравнивать string(hash)==string(sum) → spy фиксирует enumeration вместо lookup, FAIL |
+| Гонка Authorize/Revoke | TestAuthorizeRevokeRegistrationIsSerialized | Перенести mutex после чтения БД → TryLock на точной границе чтения проходит, FAIL |
+| Login не вызывает logins.result | TestLoginRouteRecordsFailures | Удалить вызов result → HTTP 401 не увеличивает backoff, FAIL |
+| Env-пароль только first=true | TestEnvPasswordOverridesOnRestart | Писать env только один раз → процесс после рестарта не принимает новый пароль, FAIL |
 
-Новые тесты используют реальную SQLite, production Authenticator и реальные
-HTTP/Unix sockets в процессном сценарии. Покрыты setup, конкурентная установка,
-границы UTF-8/72 байта, неверный пароль, формат/уникальность токена, SHA-256 в БД,
-CRUD устройств, сохранение токенов при reset, 401 revoked после отзыва и на
-открытом poll, IP/global/backoff/Retry-After, доверие proxy и проводное подключение
-лимитера к login. Проверка mDNS на границе RegisterProxy проверяет интерфейсы,
-адреса, port, TXT и shutdown; config-тест проверяет выключатель.
-CLI-тесты проверяют list без секретов, reset, online push, offline revoke,
-права socket, отказ второго сервера и восстановление после stale socket.
-Процессный тест проверяет env → запрет setup → реальный login → CLI revoke →
-HTTP long-poll 401, а также отсутствие пароля и runtime-токена в логах процесса.
-Отдельный негативный тест подсовывает секреты в URL, body, Authorization и
-ошибку БД: лог остаётся непустым, секреты не попадают ни в лог, ни в ответ.
+Тест поиска токена проверяет **стратегию доступа**, а не шумный замер времени:
+один индексированный lookup без enumeration/early-exit сравнения.
+Тест гонки управляет паузой repository spy на чтении устройства; затем
+проверяет удержание mutex, выполняет параллельный revoke и проверяет отмену
+выданного контекста. Он не зависит от вероятности попадания планировщика в окно.
+Тест result вызывает именно HTTP login handler с неверным паролем трижды и
+проверяет рост счётчика и deadline; изолированный тест limiter больше не является
+единственным доказательством. Процессный тест действительно запускает сервер
+дважды с разными env, проверяет новый/старый пароль и сохранение прежнего токена.
 
-Использован `/tmp/plasma-toolchain/go/bin/go` 1.27.4 и staticcheck из
-`/tmp/plasma-toolchain/bin/staticcheck` (Go добавлен в PATH для него).
+mDNS-тест использует **эквивалент netns с фейковыми интерфейсами на границе
+ingress**, а не старую заглушку RegisterProxy: private1/private2/public+link-local,
+unicast/multicast metadata и public/private sources проходят через тот же reply,
+который вызывается receive-loop перед socket.write. Проверяются реальные
+DNS-пакеты: отсутствие любого ответа на public/unknown ingress и отсутствие
+чужих A/AAAA в разрешённом ответе. ifIndex извлекается x/net PacketConn с
+явно включённым ancillary control message, исходящий write сохраняет тот же
+ifIndex. Сетевая namespace и физический ТВ не использовались.
 
-| Проверка | Результат |
+## Проверки
+
+Go 1.27.4: /tmp/plasma-toolchain/go/bin/go; staticcheck:
+ /tmp/plasma-toolchain/bin/staticcheck с Go в PATH.
+
+| Команда | Результат |
 | --- | --- |
-| `go test ./... -race` | PASS, все 6 пакетов, без data races |
-| `go vet ./...` | PASS |
-| `staticcheck ./...` | PASS |
-| `gofmt` и `git diff --check` | PASS |
-| `docker build -t plasma-sync:ps-s4 .` | PASS, linux/amd64, без push |
+| go test ./... -race | PASS, все 6 пакетов |
+| go vet ./... | PASS |
+| staticcheck ./... | PASS |
+| gofmt -l cmd internal, git diff --check | PASS |
+| docker build -t plasma-sync:ps-s4-review-fix . | PASS, linux/amd64, без push |
 
-Один промежуточный race-прогон процессного теста превысил тестовый HTTP timeout
-3 с: bcrypt с race-инструментацией одновременно с Docker build. Таймаут тестового
-клиента увеличен до 15 с; повторный полный race-прогон прошёл. Production timeout
-не изменялся.
+Удалены zeroconf/backoff, DNS parser обновлён до miekg/dns v1.1.73;
+x/net v0.57.0, x/crypto v0.54.0, версии закреплены в go.mod/go.sum.
+README синхронизирован с изменениями контракта, лимитов, Origin/Host, XFF,
+mDNS, socket и логов. Исходные проверки S1–S4, включая детерминированный commit
+interleaving, продолжают проходить.
 
-## Проверенные мутации
-
-В отдельных временных копиях, по одной; каждая мутация дала **FAIL нужного
-утверждения**, не ошибку компиляции. Исходное дерево мутациями не менялось.
-
-| Мутация | Тест, обнаруживший её |
-| --- | --- |
-| Setup пишет с `onlyIfUnset=false` | `TestPasswordByteLimitAndConcurrentSetup`: две 201 |
-| Инверсия проверки bcrypt | `TestSetupLoginDevicesAndSecrets`: неверный пароль → 201 |
-| Случайная часть токена 16 вместо 32 байт | тот же: bad tokens |
-| В БД записывается plaintext токен | тот же: login 500 (storage SHA-256 constraint) |
-| Удалена отмена контекстов в Revoke | `TestProductionRevocationEndsPoll`: poll survives |
-| XFF принимается без trust | `TestLoginLimiterIPGlobalExponentialAndProxy` |
-| Удалён global admission budget | тот же: второй IP проходит |
-| Экспонента заменена константой | тот же: задержка 1 с вместо 32 |
-| Приватная фильтрация IP отключена | `TestPrivateInterfacesAndTXT`: публичные/loopback адреса |
-| MDNS=false игнорируется | `TestIdentityConfig` |
-| CLI обходит socket и меняет только БД | `TestAdminCLI`: активный контекст не отменён |
-| В лог снова попадают URL/ошибка | `TestInternalLogsDoNotEchoSecretInputs` |
-| Старый ответ commit: свой revision + поздний Dataset | `TestConsecutiveCommitsAnswerOwnCut`, первый прогон |
-| 72 байта отклоняются через `>=72` | `TestPasswordByteLimitAndConcurrentSetup`: две 400 |
-
-## Границы проверки
-
-Реальный multicast с физическим ТВ/второй машиной, mDNS reflector, внешний TLS
-proxy и arm64 runtime не проверены. Существующий compose использует bridge и
-loopback publishing: доставка mDNS в домашнюю LAN требует host networking или
-reflector, это описано в README. Объявления проверены детерминированно на
-границе библиотечного вызова, без зависимости тестов от сети CI.
-Локальный коммит создан; push и публикация не выполнялись.
+Локальный коммит создан, push и публикация не выполнялись.
+Вне проверки: физический LAN/TV, arm64 runtime, внешняя TLS-конфигурация.
+Docker bridge по-прежнему требует host networking или reflector для LAN mDNS.
