@@ -16,10 +16,10 @@ func TestMigrationAndReopen(t *testing.T) {
 			t.Fatal(err)
 		}
 		var version, count int
-		if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
+		if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != SchemaVersion {
 			t.Fatalf("version %d: %v", version, err)
 		}
-		if err := db.QueryRow("SELECT COUNT(*) FROM meta").Scan(&count); err != nil || count != i {
+		if err := db.QueryRow("SELECT COUNT(*) FROM meta").Scan(&count); err != nil || count != i+1 {
 			t.Fatalf("meta count %d: %v", count, err)
 		}
 		if i == 0 {
@@ -69,7 +69,7 @@ func TestFutureSchemaRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("PRAGMA user_version=2"); err != nil {
+	if _, err := db.Exec("PRAGMA user_version=999"); err != nil {
 		t.Fatal(err)
 	}
 	_ = db.Close()

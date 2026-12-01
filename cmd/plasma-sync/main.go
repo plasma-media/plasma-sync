@@ -33,8 +33,16 @@ func run() error {
 		return err
 	}
 	if len(os.Args) > 1 {
+		if len(os.Args) == 3 && os.Args[1] == "backup" {
+			db, err := storage.Open(context.Background(), c.DataDir)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			return storage.Backup(context.Background(), db, os.Args[2])
+		}
 		if len(os.Args) != 2 || os.Args[1] != "healthcheck" {
-			return fmt.Errorf("usage: plasma-sync [healthcheck]")
+			return fmt.Errorf("usage: plasma-sync [healthcheck | backup PATH]")
 		}
 		return healthcheck(c.Addr)
 	}
@@ -46,6 +54,24 @@ func run() error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
+	repo := storage.New(db)
+	if _, err := repo.CleanupStaging(ctx, time.Now()); err != nil {
+		return err
+	}
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				if _, err := repo.CleanupStaging(ctx, now); err != nil {
+					logger.Error("staging cleanup failed", "error", err)
+				}
+			}
+		}
+	}()
 	ln, err := net.Listen("tcp", c.Addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
