@@ -1,0 +1,16 @@
+{
+  "type": "about:blank",
+  "title": "Precondition Failed",
+  "status": 412,
+  "code": "revision_mismatch",
+  "serverId": "example-server",
+  "revision": 1,
+  "head": {
+    "group": "s6-group",
+    "generation": "s6-generation",
+    "parent": null,
+    "ancestors": [],
+    "staging": "example-staging",
+    "blockCount": 1
+  }
+}
