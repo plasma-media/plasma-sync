@@ -7,13 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"golang.org/x/sys/unix"
 )
 
 // Backup writes a consistent SQLite snapshot, including committed WAL content.
-// Linux renameat2(RENAME_NOREPLACE) publishes atomically without overwriting an
-// existing destination, including a concurrent backup. The parent must exist.
+// Publication never overwrites an existing destination, including a concurrent
+// backup. The parent must exist; the temporary file is on the same filesystem.
 func Backup(ctx context.Context, db *sql.DB, path string) error {
 	if _, err := os.Lstat(path); err == nil {
 		return fmt.Errorf("backup destination already exists")
@@ -53,7 +51,7 @@ func Backup(ctx context.Context, db *sql.DB, path string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := unix.Renameat2(unix.AT_FDCWD, temp, unix.AT_FDCWD, path, unix.RENAME_NOREPLACE); err != nil {
+	if err := publishBackup(temp, path); err != nil {
 		return fmt.Errorf("publish backup: %w", err)
 	}
 	return dir.Sync()

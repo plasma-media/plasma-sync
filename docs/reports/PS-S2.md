@@ -103,7 +103,7 @@ Docker-проверка локальная; GitHub Actions и запуск arm64
    переименовывает без замены назначения и синхронизирует каталог. Подготовка
    pre-vN больше не создаёт пустой конечный файл. При обычной ошибке временный
    файл удаляется; SIGKILL до rename может оставить только скрытый временный файл,
-   который не является recovery point. Требуется Linux с поддержкой renameat2;
+   который не является recovery point. Linux-ветка требует поддержки renameat2;
    при отсутствии поддержки операция явно завершается ошибкой без миграции.
    TestBackupPublishedOnlyAfterCompletion удерживает соединение, проверяет
    отсутствие конечного файла во время VACUUM, отменяет операцию, проверяет
@@ -120,3 +120,28 @@ Docker-проверка локальная; GitHub Actions и запуск arm64
 CGO_ENABLED=0 go test -count=1 ./..., go vet ./..., staticcheck ./... — PASS.
 Docker в этой корректировке повторно не собирался; прежний результат выше относится
 к исходной реализации S2.
+
+## Переносимость публикации backup после повторного ревью
+
+По повторному ревью `26c5085` syscall вынесен в backup_publish_linux.go с
+`//go:build linux`. Общий Backup больше не импортирует unix. Реализация
+backup_publish_other.go с `//go:build !linux` публикует через os.Link(temp,target)
+и удаляет временное имя. Если Link недоступен, резервирует назначение с
+O_CREATE|O_EXCL, закрывает его и выполняет rename; при ошибке снимает резервирование.
+Существующее назначение не перезаписывается, в том числе при конкуренции.
+В fallback без hard links авария между резервированием и rename может оставить
+пустое назначение: это ограничение согласованного решения; Linux-путь и Link
+публикуют только полностью записанный файл.
+
+Общие TestPublishBackup и TestPublishBackupConcurrent проверяют точные байты,
+удаление временного имени после успеха, сохранность назначения и источника при
+конфликте и одного победителя при конкурентной публикации. Проверки PASS:
+
+- go test -count=1 ./... на Linux;
+- go test -race ./internal/storage;
+- GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go vet ./...;
+- GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...;
+- go test -count=1 internal/storage/backup_publish_other.go internal/storage/backup_publish_test.go
+  (отдельный запуск общих тестов с fallback на Linux).
+
+На macOS и Windows выполнена кросс-компиляция, а не запуск на этих ОС.
