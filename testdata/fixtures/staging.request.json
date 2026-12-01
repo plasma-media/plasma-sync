@@ -1,0 +1,5 @@
+{
+  "group": "s6-group",
+  "generation": "s6-generation",
+  "parent": null
+}
