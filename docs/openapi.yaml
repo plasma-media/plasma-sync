@@ -224,6 +224,11 @@
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
@@ -332,6 +337,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -445,6 +455,11 @@
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
@@ -517,7 +532,12 @@
             "description": "Success"
           },
           "429": {
-            "description": "Success"
+            "description": "Success",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            }
           },
           "400": {
             "description": "Success"
@@ -562,6 +582,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -669,6 +694,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -786,6 +816,11 @@
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
@@ -872,6 +907,11 @@
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
@@ -953,7 +993,12 @@
             "description": "Success"
           },
           "429": {
-            "description": "Success"
+            "description": "Success",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            }
           },
           "400": {
             "description": "Success"
@@ -1008,6 +1053,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -1102,7 +1152,12 @@
             "description": "Success"
           },
           "429": {
-            "description": "Success"
+            "description": "Success",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            }
           },
           "400": {
             "description": "Success"
@@ -1182,6 +1237,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -1311,6 +1371,11 @@
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
@@ -1420,6 +1485,11 @@
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
@@ -1528,6 +1598,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -1659,7 +1734,12 @@
             "description": "Success"
           },
           "429": {
-            "description": "Success"
+            "description": "Success",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            }
           },
           "400": {
             "description": "Success"
@@ -1731,6 +1811,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -1869,7 +1954,12 @@
             "description": "Success"
           },
           "429": {
-            "description": "Success"
+            "description": "Success",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            }
           },
           "400": {
             "description": "Success"
@@ -1975,6 +2065,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -2559,6 +2654,16 @@
         "required": [
           "status"
         ]
+      }
+    },
+    "headers": {
+      "RetryAfter": {
+        "description": "Number of seconds to wait before retrying the request.",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     }
   }
