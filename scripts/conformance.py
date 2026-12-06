@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build and exercise the production container (binary fallback if Docker unavailable).
 
-Requires Python 3 and Go. Uses disposable data and always stops the process/container.
+Requires Python 3 and either Docker or Go on PATH. Uses disposable data and
+always stops the process/container.
 Run from any directory: python3 scripts/conformance.py.
 """
 import base64
@@ -84,7 +85,6 @@ def run(binary_only=False):
                 "revoked.response": "Problem", "conflict.response": "Problem"}
     for name, schema in examples.items():
         validate(fixture(name), SPEC["components"]["schemas"][schema])
-    go = shutil.which("go") or "/tmp/plasma-toolchain/go/bin/go"
     docker = shutil.which("docker")
     use_docker = not binary_only and docker and subprocess.run(
         [docker, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -104,6 +104,9 @@ def run(binary_only=False):
                 port = subprocess.check_output([docker, "port", container, "8080/tcp"], text=True).strip().rsplit(":", 1)[1]
                 print("Conformance target: production Docker container", flush=True)
             else:
+                go = shutil.which("go")
+                if not go:
+                    raise SystemExit("Go was not found in PATH. Add Go to PATH to run binary conformance.")
                 binary = str(Path(work) / "plasma-sync")
                 subprocess.run([go, "build", "-o", binary, "./cmd/plasma-sync"], cwd=ROOT, check=True)
                 with socket.socket() as sock:
