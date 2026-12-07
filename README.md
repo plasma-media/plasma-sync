@@ -7,6 +7,41 @@ Self-hosted сервер синхронизации Plasma TV на Go и SQLite.
 
 ## Запуск
 
+### Готовый образ из GHCR
+
+Сохраните этот `compose.yaml` в отдельном каталоге на Linux. Режим `host`
+даёт контейнеру доступ к multicast в локальной сети для обнаружения по mDNS.
+
+```yaml
+services:
+  plasma-sync:
+    image: ghcr.io/plasma-media/plasma-sync:latest
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      PLASMA_SYNC_PASSWORD: ${PLASMA_SYNC_PASSWORD:-}
+    volumes:
+      - plasma-sync-data:/data
+    stop_grace_period: 20s
+volumes:
+  plasma-sync-data:
+```
+
+При таком запуске HTTP-порт `8080` доступен на интерфейсах хоста. Перед запуском
+в доступной другим устройствам сети задайте `PLASMA_SYNC_PASSWORD` в окружении
+оболочки или в файле `.env` по правилам из раздела «Пароль и устройства».
+
+```sh
+docker compose pull
+docker compose up -d
+curl --fail http://127.0.0.1:8080/healthz
+```
+
+Для привязки к конкретному релизу укажите тег `vX.Y.Z`. Тег `latest` указывает
+на последний опубликованный стабильный релиз, тег `edge` — на сборку из `main`.
+
+### Сборка из исходников
+
 ```sh
 docker compose up --build -d
 curl --fail http://127.0.0.1:8080/healthz
@@ -192,9 +227,11 @@ CGO_ENABLED=0 go build -o bin/plasma-sync ./cmd/plasma-sync
 docker build -t plasma-sync:local .
 ```
 
-GitHub Actions проверяет тесты, vet, staticcheck 2026.2.2 (v0.8.2) и собирает
-buildx-образ для linux/amd64 и linux/arm64 без push. Workflow добавлен в репозиторий;
-запуск GitHub Actions и публикация в рамках S1 не выполняются.
+GitHub Actions запускает тесты, vet, staticcheck 2026.2.2 (v0.8.2) и собирает
+образы для `linux/amd64` и `linux/arm64`. После проверок CI публикует в GHCR
+тег `edge` при push в `main` и теги `vX.Y.Z`, `vX.Y` и `latest` при push
+стабильного тега релиза `vX.Y.Z`. К опубликованным образам прикладываются
+провенанс сборки и SBOM.
 
 ## Замеры
 
@@ -221,5 +258,5 @@ Go 1.27.4, sqlite v1.63.0, версия бинарника `dev`:
 Multi-arch buildx-сборка прошла локально с экспортом в OCI-архив без push;
 ELF-заголовки бинарников проверены: amd64=62, arm64=183.
 
-Не проверены запуск arm64-контейнера на arm64-оборудовании, реальный обратный
-прокси и GitHub Actions. Публикация образа и push в GitHub не выполнялись.
+В рамках замеров S1 не проверялись запуск arm64-контейнера на arm64-оборудовании
+и работа с обратным прокси.
