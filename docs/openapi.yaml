@@ -17,7 +17,7 @@
         "description": "GET /healthz",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "The server can reach its database.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27,7 +27,7 @@
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The request body could not be read.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -37,7 +37,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -47,7 +47,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -57,7 +57,7 @@
             }
           },
           "503": {
-            "description": "Success",
+            "description": "The server cannot reach its database.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -67,7 +67,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -85,22 +85,22 @@
         "description": "GET /healthz",
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "The server can reach its database."
           },
           "400": {
-            "description": "Success"
+            "description": "The request body could not be read."
           },
           "500": {
-            "description": "Success"
+            "description": "An internal server error prevented the request from completing."
           },
           "405": {
-            "description": "Success"
+            "description": "This path does not support the request method."
           },
           "503": {
-            "description": "Success"
+            "description": "The server cannot reach its database."
           },
           "413": {
-            "description": "Success"
+            "description": "The request body exceeds the allowed size."
           }
         },
         "security": [],
@@ -113,7 +113,7 @@
         "description": "GET /v1/info",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Server identity, version, supported protocol versions, and limits.",
             "content": {
               "application/json": {
                 "schema": {
@@ -123,7 +123,7 @@
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The protocol version is unsupported or the request body could not be read.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -133,7 +133,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -143,7 +143,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -153,7 +153,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -180,19 +180,19 @@
         "description": "GET /v1/info",
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "Server identity, version, supported protocol versions, and limits."
           },
           "400": {
-            "description": "Success"
+            "description": "The protocol version is unsupported or the request body could not be read."
           },
           "500": {
-            "description": "Success"
+            "description": "An internal server error prevented the request from completing."
           },
           "405": {
-            "description": "Success"
+            "description": "This path does not support the request method."
           },
           "413": {
-            "description": "Success"
+            "description": "The request body exceeds the allowed size."
           }
         },
         "security": [],
@@ -214,20 +214,25 @@
         "description": "First password setup only; application/json and same-origin browser requests required. No device token is issued.",
         "responses": {
           "201": {
-            "description": "Success"
+            "description": "The initial server password was set."
           },
           "429": {
-            "description": "Success",
+            "description": "The password setup attempt limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The password, JSON request, or protocol version is invalid.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -237,7 +242,7 @@
             }
           },
           "403": {
-            "description": "Success",
+            "description": "The setup request did not meet the same-origin JSON requirements.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -247,7 +252,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -257,7 +262,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -267,7 +272,7 @@
             }
           },
           "409": {
-            "description": "Success",
+            "description": "The server password has already been set.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -277,7 +282,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -316,7 +321,7 @@
         "description": "POST /v1/login",
         "responses": {
           "201": {
-            "description": "Success",
+            "description": "A device was registered and a bearer token was issued.",
             "content": {
               "application/json": {
                 "schema": {
@@ -326,17 +331,22 @@
             }
           },
           "429": {
-            "description": "Success",
+            "description": "The login attempt limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The credentials payload, device name, or protocol version is invalid.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -346,7 +356,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The password is incorrect.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -356,7 +366,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -366,7 +376,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -376,7 +386,7 @@
             }
           },
           "409": {
-            "description": "Success",
+            "description": "The server password must be set before login.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -386,7 +396,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -425,7 +435,7 @@
         "description": "GET /v1/devices",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Registered devices with the requesting device marked as current.",
             "content": {
               "application/json": {
                 "schema": {
@@ -438,17 +448,22 @@
             }
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The protocol version is unsupported or the request body could not be read.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -458,7 +473,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -468,7 +483,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -478,7 +493,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -488,7 +503,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -514,25 +529,30 @@
         "description": "GET /v1/devices",
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "Registered devices with the requesting device marked as current."
           },
           "429": {
-            "description": "Success"
+            "description": "The device request rate limit was exceeded.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            }
           },
           "400": {
-            "description": "Success"
+            "description": "The protocol version is unsupported or the request body could not be read."
           },
           "401": {
-            "description": "Success"
+            "description": "The bearer token is missing, invalid, or revoked."
           },
           "500": {
-            "description": "Success"
+            "description": "An internal server error prevented the request from completing."
           },
           "405": {
-            "description": "Success"
+            "description": "This path does not support the request method."
           },
           "413": {
-            "description": "Success"
+            "description": "The request body exceeds the allowed size."
           }
         },
         "parameters": [
@@ -553,20 +573,25 @@
         "description": "PATCH /v1/devices/{id}",
         "responses": {
           "204": {
-            "description": "Success"
+            "description": "The device was renamed."
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The device name, JSON request, or protocol version is invalid.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -576,7 +601,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -586,7 +611,7 @@
             }
           },
           "404": {
-            "description": "Success",
+            "description": "The specified device was not found.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -596,7 +621,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -606,7 +631,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -616,7 +641,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -660,20 +685,25 @@
         "description": "Revoke any device, including self; cancels its active long poll immediately.",
         "responses": {
           "204": {
-            "description": "Success"
+            "description": "The device token was revoked."
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The protocol version is unsupported or the request body could not be read.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -683,7 +713,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -693,7 +723,7 @@
             }
           },
           "404": {
-            "description": "Success",
+            "description": "The specified device was not found.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -703,7 +733,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -713,7 +743,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -723,7 +753,7 @@
             }
           },
           "503": {
-            "description": "Success",
+            "description": "Device token revocation is unavailable.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -733,7 +763,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -769,7 +799,7 @@
         "description": "GET /v1/dataset",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "The current dataset revision and its head, which is null for an empty dataset.",
             "content": {
               "application/json": {
                 "schema": {
@@ -779,17 +809,22 @@
             }
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The protocol version is unsupported or the request body could not be read.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -799,7 +834,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -809,7 +844,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -819,7 +854,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -829,7 +864,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -855,7 +890,7 @@
         "description": "DELETE /v1/dataset",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "The dataset was deleted. The response contains the server ID and the revision after deletion.",
             "content": {
               "application/json": {
                 "schema": {
@@ -865,17 +900,22 @@
             }
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The confirmation does not match the server ID, the protocol version is unsupported, or the request body could not be read.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -885,7 +925,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -895,7 +935,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -905,7 +945,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -915,7 +955,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -950,25 +990,30 @@
         "description": "GET /v1/dataset",
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "The current dataset revision and its head, which is null for an empty dataset."
           },
           "429": {
-            "description": "Success"
+            "description": "The device request rate limit was exceeded.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            }
           },
           "400": {
-            "description": "Success"
+            "description": "The protocol version is unsupported or the request body could not be read."
           },
           "401": {
-            "description": "Success"
+            "description": "The bearer token is missing, invalid, or revoked."
           },
           "500": {
-            "description": "Success"
+            "description": "An internal server error prevented the request from completing."
           },
           "405": {
-            "description": "Success"
+            "description": "This path does not support the request method."
           },
           "413": {
-            "description": "Success"
+            "description": "The request body exceeds the allowed size."
           }
         },
         "parameters": [
@@ -989,7 +1034,7 @@
         "description": "Revision long poll; timeout in seconds clamped to advertised maximum; one waiting poll per token.",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "The dataset advanced past the requested revision.",
             "content": {
               "application/json": {
                 "schema": {
@@ -999,20 +1044,25 @@
             }
           },
           "204": {
-            "description": "Success"
+            "description": "The dataset did not advance past the requested revision before returning."
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded or another long poll is already active for this token.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The revision, timeout, request body, or protocol version is invalid.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1022,7 +1072,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1032,7 +1082,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1042,7 +1092,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1052,7 +1102,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1096,28 +1146,33 @@
         "description": "Revision long poll; timeout in seconds clamped to advertised maximum; one waiting poll per token.",
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "The dataset advanced past the requested revision."
           },
           "204": {
-            "description": "Success"
+            "description": "The dataset did not advance past the requested revision before returning."
           },
           "429": {
-            "description": "Success"
+            "description": "The device request rate limit was exceeded or another long poll is already active for this token.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            }
           },
           "400": {
-            "description": "Success"
+            "description": "The revision, timeout, request body, or protocol version is invalid."
           },
           "401": {
-            "description": "Success"
+            "description": "The bearer token is missing, invalid, or revoked."
           },
           "500": {
-            "description": "Success"
+            "description": "An internal server error prevented the request from completing."
           },
           "405": {
-            "description": "Success"
+            "description": "This path does not support the request method."
           },
           "413": {
-            "description": "Success"
+            "description": "The request body exceeds the allowed size."
           }
         },
         "parameters": [
@@ -1156,7 +1211,7 @@
         "description": "CAS publication: 201 fresh, 200 exact current-head retry, 412 revision_mismatch, 409 generation_conflict.",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "An identical retry returned the current publication.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1166,7 +1221,7 @@
             }
           },
           "201": {
-            "description": "Success",
+            "description": "The staged snapshot was published as the dataset head.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1176,17 +1231,22 @@
             }
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The commit request or protocol version is invalid, or the staged snapshot is missing blocks.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1196,7 +1256,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1206,7 +1266,7 @@
             }
           },
           "404": {
-            "description": "Success",
+            "description": "The staging session is missing or expired.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1216,7 +1276,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1226,7 +1286,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1236,7 +1296,7 @@
             }
           },
           "409": {
-            "description": "Success",
+            "description": "A competing generation already continues the dataset.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1246,7 +1306,7 @@
             }
           },
           "412": {
-            "description": "Success",
+            "description": "The dataset revision changed since the client inspected it.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1256,7 +1316,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1294,7 +1354,7 @@
         "description": "POST /v1/stagings",
         "responses": {
           "201": {
-            "description": "Success",
+            "description": "A staging session was created for a snapshot upload.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1304,17 +1364,22 @@
             }
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The staging request or protocol version is invalid.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1324,7 +1389,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1334,7 +1399,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1344,7 +1409,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1354,7 +1419,7 @@
             }
           },
           "507": {
-            "description": "Success",
+            "description": "The server storage quota is exhausted.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1364,7 +1429,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1402,7 +1467,7 @@
         "description": "GET /v1/stagings/{staging}/blocks/{index}",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "The stored snapshot block bytes.",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -1413,17 +1478,22 @@
             }
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The block index, request body, or protocol version is invalid.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1433,7 +1503,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1443,7 +1513,7 @@
             }
           },
           "404": {
-            "description": "Success",
+            "description": "The requested block has not been uploaded.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1453,7 +1523,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1463,7 +1533,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1473,7 +1543,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1516,23 +1586,28 @@
         "description": "Opaque snapshot bytes; identical retry 200, new block 201, changed or published block 409. Optional Content-Digest is verified.",
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "An identical retry found the block already stored."
           },
           "201": {
-            "description": "Success"
+            "description": "The snapshot block was stored."
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The block index, body, digest, or protocol version is invalid.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1542,7 +1617,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1552,7 +1627,7 @@
             }
           },
           "404": {
-            "description": "Success",
+            "description": "The staging session is missing or expired.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1562,7 +1637,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1572,7 +1647,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1582,7 +1657,7 @@
             }
           },
           "409": {
-            "description": "Success",
+            "description": "The block is already published or the index contains different bytes.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1592,7 +1667,7 @@
             }
           },
           "507": {
-            "description": "Success",
+            "description": "The server storage quota is exhausted.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1602,7 +1677,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1656,28 +1731,33 @@
         "description": "GET /v1/stagings/{staging}/blocks/{index}",
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "The stored snapshot block bytes."
           },
           "429": {
-            "description": "Success"
+            "description": "The device request rate limit was exceeded.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            }
           },
           "400": {
-            "description": "Success"
+            "description": "The block index, request body, or protocol version is invalid."
           },
           "401": {
-            "description": "Success"
+            "description": "The bearer token is missing, invalid, or revoked."
           },
           "404": {
-            "description": "Success"
+            "description": "The requested block has not been uploaded."
           },
           "500": {
-            "description": "Success"
+            "description": "An internal server error prevented the request from completing."
           },
           "405": {
-            "description": "Success"
+            "description": "This path does not support the request method."
           },
           "413": {
-            "description": "Success"
+            "description": "The request body exceeds the allowed size."
           }
         },
         "parameters": [
@@ -1715,7 +1795,7 @@
         "description": "GET /v1/generations/{generation}/packets",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "A page of packets for the current generation with a continuation cursor when more are available.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1725,17 +1805,22 @@
             }
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The generation, query, request body, or protocol version is invalid.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1745,7 +1830,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1755,7 +1840,7 @@
             }
           },
           "404": {
-            "description": "Success",
+            "description": "The requested generation is unknown.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1765,7 +1850,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1775,7 +1860,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1785,7 +1870,7 @@
             }
           },
           "409": {
-            "description": "Success",
+            "description": "The dataset is empty and requires a snapshot before packets can be read.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1795,7 +1880,7 @@
             }
           },
           "410": {
-            "description": "Success",
+            "description": "The requested generation has been superseded. The client must reconcile with the current dataset head.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1805,7 +1890,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1866,34 +1951,39 @@
         "description": "GET /v1/generations/{generation}/packets",
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "A page of packets for the current generation with a continuation cursor when more are available."
           },
           "429": {
-            "description": "Success"
+            "description": "The device request rate limit was exceeded.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            }
           },
           "400": {
-            "description": "Success"
+            "description": "The generation, query, request body, or protocol version is invalid."
           },
           "401": {
-            "description": "Success"
+            "description": "The bearer token is missing, invalid, or revoked."
           },
           "404": {
-            "description": "Success"
+            "description": "The requested generation is unknown."
           },
           "500": {
-            "description": "Success"
+            "description": "An internal server error prevented the request from completing."
           },
           "405": {
-            "description": "Success"
+            "description": "This path does not support the request method."
           },
           "409": {
-            "description": "Success"
+            "description": "The dataset is empty and requires a snapshot before packets can be read."
           },
           "410": {
-            "description": "Success"
+            "description": "The requested generation has been superseded. The client must reconcile with the current dataset head."
           },
           "413": {
-            "description": "Success"
+            "description": "The request body exceeds the allowed size."
           }
         },
         "parameters": [
@@ -1949,7 +2039,7 @@
         "description": "ID is hex SHA-256 of exact body bytes. Required Content-Digest: sha-256=:BASE64:. New packet 201; identical current-generation retry 200; old generation 409 bootstrap_required.",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "An identical retry returned the packet's existing sequence number.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1959,7 +2049,7 @@
             }
           },
           "201": {
-            "description": "Success",
+            "description": "The packet was appended and assigned a sequence number.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1969,17 +2059,22 @@
             }
           },
           "429": {
-            "description": "Success",
+            "description": "The device request rate limit was exceeded.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
             }
           },
           "400": {
-            "description": "Success",
+            "description": "The packet ID, payload, digest, target, or protocol version is invalid.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1989,7 +2084,7 @@
             }
           },
           "401": {
-            "description": "Success",
+            "description": "The bearer token is missing, invalid, or revoked.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1999,7 +2094,7 @@
             }
           },
           "500": {
-            "description": "Success",
+            "description": "An internal server error prevented the request from completing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2009,7 +2104,7 @@
             }
           },
           "405": {
-            "description": "Success",
+            "description": "This path does not support the request method.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2019,7 +2114,7 @@
             }
           },
           "409": {
-            "description": "Success",
+            "description": "The dataset requires a snapshot, the target generation is no longer current, or the packet ID already refers to different bytes.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2029,7 +2124,7 @@
             }
           },
           "507": {
-            "description": "Success",
+            "description": "The server storage quota is exhausted.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2039,7 +2134,7 @@
             }
           },
           "413": {
-            "description": "Success",
+            "description": "The request body exceeds the allowed size.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2559,6 +2654,16 @@
         "required": [
           "status"
         ]
+      }
+    },
+    "headers": {
+      "RetryAfter": {
+        "description": "Number of seconds to wait before retrying the request.",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     }
   }

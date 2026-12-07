@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build and exercise the production container (binary fallback if Docker unavailable).
 
-Requires Python 3 and Go. Uses disposable data and always stops the process/container.
+Requires Python 3 and either Docker or Go on PATH. Uses disposable data and
+always stops the process/container.
 Run from any directory: python3 scripts/conformance.py.
 """
 import base64
@@ -18,6 +19,7 @@ import subprocess
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,7 +85,6 @@ def run(binary_only=False):
                 "revoked.response": "Problem", "conflict.response": "Problem"}
     for name, schema in examples.items():
         validate(fixture(name), SPEC["components"]["schemas"][schema])
-    go = shutil.which("go") or "/tmp/plasma-toolchain/go/bin/go"
     docker = shutil.which("docker")
     use_docker = not binary_only and docker and subprocess.run(
         [docker, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -97,22 +98,26 @@ def run(binary_only=False):
                 subprocess.run([docker, "build", "-t", image, "."], cwd=ROOT, check=True)
                 container = subprocess.check_output([
                     docker, "run", "-d", "-p", "127.0.0.1::8080",
-                    "-e", "PLASMA_SYNC_PASSWORD=s6-conformance-only",
+                    "-e", "PLASMA_SYNC_PASSWORD=",
                     "-e", "PLASMA_SYNC_MDNS=false", image
                 ], text=True).strip()
                 port = subprocess.check_output([docker, "port", container, "8080/tcp"], text=True).strip().rsplit(":", 1)[1]
                 print("Conformance target: production Docker container", flush=True)
             else:
+                go = shutil.which("go")
+                if not go:
+                    raise SystemExit("Go was not found in PATH. Add Go to PATH to run binary conformance.")
                 binary = str(Path(work) / "plasma-sync")
                 subprocess.run([go, "build", "-o", binary, "./cmd/plasma-sync"], cwd=ROOT, check=True)
                 with socket.socket() as sock:
                     sock.bind(("127.0.0.1", 0))
                     port = str(sock.getsockname()[1])
-                env = dict(os.environ, PLASMA_SYNC_PASSWORD="s6-conformance-only", PLASMA_SYNC_DATA_DIR=work,
+                env = dict(os.environ, PLASMA_SYNC_PASSWORD="", PLASMA_SYNC_DATA_DIR=work,
                            PLASMA_SYNC_ADDR="127.0.0.1:" + port, PLASMA_SYNC_MDNS="false")
                 process = subprocess.Popen([binary], env=env, stdout=subprocess.DEVNULL)
                 print("Conformance target: production binary (explicit --binary or Docker unavailable)", flush=True)
             url = "http://127.0.0.1:" + port
+            exercised = set()
 
             def request(method, path, expected, body=None, token=None, headers=None):
                 contract = operation(method, path)
@@ -132,15 +137,22 @@ def run(binary_only=False):
                     res = error
                 with res:
                     raw = res.read()
-                    assert res.status == expected, (method, path, res.status, raw)
-                    if expected >= 400:
-                        assert res.headers.get_content_type() == "application/problem+json"
-                    if raw and res.headers.get_content_type().endswith("json"):
+                    expected_statuses = expected if isinstance(expected, tuple) else (expected,)
+                    assert res.status in expected_statuses, (method, path, res.status, raw)
+                    status = str(res.status)
+                    assert status in contract["responses"], (method, path, "undocumented response", status)
+                    content = contract["responses"][status].get("content", {})
+                    media = res.headers.get_content_type()
+                    if content:
+                        assert media in content, (method, path, "unexpected content type", media)
+                    else:
+                        assert not raw, (method, path, "unexpected response body", raw)
+                    value = raw
+                    if content and media.endswith("json"):
                         value = json.loads(raw)
-                        media = res.headers.get_content_type()
-                        validate(value, contract["responses"][str(res.status)]["content"][media]["schema"])
-                        return value
-                    return raw
+                        validate(value, content[media]["schema"])
+                    exercised.add(contract["operationId"])
+                    return value
 
             for attempt in range(100):
                 try:
@@ -150,11 +162,34 @@ def run(binary_only=False):
                     if attempt == 99:
                         raise
                     time.sleep(.1)
-            login = request("POST", "/v1/login", 201, fixture("login.request"))
+            request("HEAD", "/healthz", 200)
+            info = request("GET", "/v1/info", 200)
+            assert info["server"] == "plasma-sync" and 1 in info["protocols"]
+            request("HEAD", "/v1/info", 200)
+
+            credentials = fixture("login.request")
+            setup = {"password": credentials["password"]}
+            request("POST", "/v1/setup", 201, setup, headers={"Origin": url})
+            assert request("POST", "/v1/setup", 409, setup, headers={"Origin": url})["code"] == "already_setup"
+            # Setup and login share a one-second admission interval for this IP.
+            time.sleep(1)
+            login = request("POST", "/v1/login", 201, credentials)
             token = login["token"]
+            assert login["serverId"] == info["serverId"]
+
             def auth(method, path, status, body=None, headers=None):
                 return request(method, path, status, body, token, headers)
+
+            devicepath = "/v1/devices/" + login["deviceId"]
+            devices = auth("GET", "/v1/devices", 200)
+            assert len(devices) == 1 and devices[0]["id"] == login["deviceId"]
+            assert devices[0]["name"] == credentials["deviceName"] and devices[0]["current"]
+            auth("HEAD", "/v1/devices", 200)
+            auth("PATCH", devicepath, 204, {"name": "Renamed TV"})
+            assert auth("GET", "/v1/devices", 200)[0]["name"] == "Renamed TV"
             assert auth("GET", "/v1/dataset", 200)["head"] is None
+            auth("HEAD", "/v1/dataset", 200)
+
             def stage(generation, parent=None):
                 body = fixture("staging.request")
                 body.update(generation=generation, parent=parent)
@@ -164,6 +199,7 @@ def run(binary_only=False):
             auth("PUT", blockpath, 201, b"opaque snapshot")
             auth("PUT", blockpath, 200, b"opaque snapshot")
             assert auth("GET", blockpath, 200) == b"opaque snapshot"
+            auth("HEAD", blockpath, 200)
             commit = fixture("commit.request")
             commit["staging"] = staging
             head = auth("POST", "/v1/dataset/head", 201, commit)
@@ -186,33 +222,39 @@ def run(binary_only=False):
             assert auth("PUT", packetpath, 200, packet, headers)["seq"] == seq
             page = auth("GET", "/v1/generations/s6-generation/packets", 200)
             assert page["items"][0]["id"] == digest.hex() and page["next"] is None
+            auth("HEAD", "/v1/generations/s6-generation/packets", 200)
             auth("GET", "/v1/dataset/changes?since=" + str(seq), 204)
+            auth("HEAD", "/v1/dataset/changes?since=" + str(seq), 204)
             # Two publishers inspect the same cut; exactly one CAS wins.
             left = stage("s6-next-a", "s6-generation")
             right = stage("s6-next-b", "s6-generation")
+
             def publish(staging_id):
-                return request("POST", "/v1/dataset/head", 201,
-                               dict(staging=staging_id, blockCount=0, expectedRevision=seq), token)
-            # Capture both wire statuses without retrying the losing CAS.
-            def compete(staging_id):
-                try:
-                    return publish(staging_id)
-                except AssertionError as error:
-                    assert error.args[0][2] == 412, error
-                    return None
+                return auth("POST", "/v1/dataset/head", (201, 412),
+                            dict(staging=staging_id, blockCount=0, expectedRevision=seq))
+
             with concurrent.futures.ThreadPoolExecutor() as pool:
-                results = list(pool.map(compete, [left, right]))
-            assert sum(result is not None for result in results) == 1
-            seq = next(result["revision"] for result in results if result)
+                results = list(pool.map(publish, [left, right]))
+            winners = [result for result in results if "head" in result and "code" not in result]
+            assert len(winners) == 1
+            seq = winners[0]["revision"]
             assert auth("GET", "/v1/generations/s6-generation/packets", 410)["code"] == "generation_gone"
             assert auth("PUT", packetpath, 409, packet, headers)["code"] == "bootstrap_required"
+
+            confirm = urllib.parse.urlencode({"confirm": info["serverId"]})
+            deleted = auth("DELETE", "/v1/dataset?" + confirm, 200)
+            assert deleted["serverId"] == info["serverId"] and deleted["revision"] > seq
+            dataset = auth("GET", "/v1/dataset", 200)
+            assert dataset["head"] is None and dataset["revision"] == deleted["revision"]
             with concurrent.futures.ThreadPoolExecutor() as pool:
-                poll = pool.submit(auth, "GET", "/v1/dataset/changes?since=" + str(seq) + "&timeout=5", 401)
+                poll = pool.submit(auth, "GET", "/v1/dataset/changes?since=" + str(deleted["revision"]) + "&timeout=5", 401)
                 time.sleep(.2)
-                auth("DELETE", "/v1/devices/" + login["deviceId"], 204)
+                auth("DELETE", devicepath, 204)
                 assert poll.result()["code"] == "revoked"
             assert auth("GET", "/v1/dataset", 401)["code"] == fixture("revoked.response")["code"]
-            print("PASS: login, publication, idempotent writes, revision conflict, packet exchange, long-poll wake/timeout/revocation, 401")
+            documented = {op["operationId"] for item in SPEC["paths"].values() for op in item.values()}
+            assert exercised == documented, ("unexercised operations", sorted(documented - exercised))
+            print(f"PASS: {len(exercised)} OpenAPI operations across {len(SPEC['paths'])} paths")
         finally:
             if container:
                 subprocess.run([docker, "stop", "-t", "5", container], check=True, stdout=subprocess.DEVNULL)
