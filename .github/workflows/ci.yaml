@@ -43,6 +43,18 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.licenses=GPL-3.0
             org.opencontainers.image.revision=${{ github.sha }}
+      - name: Set build version
+        id: build_version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG_VERSION: ${{ steps.metadata.outputs.version }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$REF_TYPE" = tag ] && [ -n "$TAG_VERSION" ]; then
+            echo "version=${TAG_VERSION#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0-edge+$SHA" >> "$GITHUB_OUTPUT"
+          fi
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: steps.metadata.outputs.tags != ''
         with:
@@ -58,7 +70,7 @@ jobs:
           labels: ${{ steps.metadata.outputs.labels }}
           provenance: ${{ steps.metadata.outputs.tags != '' }}
           sbom: ${{ steps.metadata.outputs.tags != '' }}
-          build-args: VERSION=${{ github.sha }}
+          build-args: VERSION=${{ steps.build_version.outputs.version }}
       - name: Verify the published image
         if: steps.metadata.outputs.tags != ''
         env:
