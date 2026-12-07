@@ -53,6 +53,7 @@ func TestInfoEndpointAndProtocolHeader(t *testing.T) {
 	// limits that /v1/info publishes.
 	h, _, _ := openAPI(t, func(d *Dependencies, dir string) {
 		d.Limits = DefaultLimits(1 << 30)
+		d.Version = "0.1.0"
 	})
 	for _, tc := range []struct {
 		name, header string
@@ -90,7 +91,7 @@ func TestInfoEndpointAndProtocolHeader(t *testing.T) {
 				Limits    Limits `json:"limits"`
 			}
 			decodeJSON(t, response{status: w.Code, header: w.Header(), body: *w.Body}, &info)
-			if info.Server != "plasma-sync" || info.Version != "test-version" || len(info.Protocols) != 1 || info.Protocols[0] != 1 {
+			if info.Server != "plasma-sync" || info.Version != "0.1.0" || len(info.Protocols) != 1 || info.Protocols[0] != 1 {
 				t.Fatalf("%+v", info)
 			}
 			if info.ServerID == "" || len(info.ServerID) != 32 {
