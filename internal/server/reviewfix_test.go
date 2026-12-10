@@ -143,10 +143,11 @@ func TestBlockDigestVerifiedWhenPresent(t *testing.T) {
 	}
 }
 
-// A candidate that claims another group cannot continue the chain: the
-// dataset keeps one group (§3.2 step 4). Regression for the reviewer's
-// surviving mutation R1.
-func TestCommitRejectsForeignGroup(t *testing.T) {
+// PS-GROUP supersedes the foreign-group rejection (review mutation R1): a
+// candidate with another group continues the chain when its parent is the
+// current head, and the dataset switches group (§3.2 step 4). A foreign
+// parent still conflicts: the parent chain is the only fixed point.
+func TestCommitAcceptsGroupSwitch(t *testing.T) {
 	h, _, _ := openAPI(t, nil)
 	publish(t, h, "pss-one", "g1", "gen1", nil, []string{"s"}, 0)
 	stagingID := stage(t, h, "pss-one", "g2", "gen2", strPtr("gen1"))
@@ -154,14 +155,35 @@ func TestCommitRejectsForeignGroup(t *testing.T) {
 		t.Fatalf("block: %d", r.status)
 	}
 	r := do(h, "POST", "/v1/dataset/head", "pss-one", mustJSON(t, commitRequest{Staging: stagingID, BlockCount: 1, ExpectedRevision: 1}))
-	if r.status != http.StatusConflict || problemOf(t, r).Code != CodeGenerationConflict {
-		t.Fatalf("foreign group commit: %d %s", r.status, r.body.String())
+	if r.status != http.StatusCreated {
+		t.Fatalf("group switch commit: %d %s", r.status, r.body.String())
 	}
-	// The head is unchanged and still belongs to g1.
-	r = do(h, "GET", "/v1/dataset", "pss-one", nil)
 	var cut datasetResponse
 	decodeJSON(t, r, &cut)
-	if cut.Head == nil || cut.Head.Generation != "gen1" || cut.Head.Group != "g1" || cut.Revision != 1 {
+	if cut.Head == nil || cut.Head.Generation != "gen2" || cut.Head.Group != "g2" || cut.Head.Parent == nil || *cut.Head.Parent != "gen1" || cut.Revision != 2 {
+		t.Fatalf("%+v", cut)
+	}
+	// The head is the new group's generation and keeps the old generation
+	// among its ancestors.
+	r = do(h, "GET", "/v1/dataset", "pss-one", nil)
+	cut = datasetResponse{}
+	decodeJSON(t, r, &cut)
+	if cut.Head == nil || cut.Head.Generation != "gen2" || cut.Head.Group != "g2" || len(cut.Head.Ancestors) != 1 || cut.Head.Ancestors[0] != "gen1" || cut.Revision != 2 {
+		t.Fatalf("%+v", cut)
+	}
+	// A foreign parent still conflicts.
+	foreign := stage(t, h, "pss-one", "g3", "gen3", strPtr("gen1"))
+	if rr := do(h, "PUT", "/v1/stagings/"+foreign+"/blocks/0", "pss-one", []byte("snap3")); rr.status != http.StatusCreated {
+		t.Fatalf("block: %d", rr.status)
+	}
+	r = do(h, "POST", "/v1/dataset/head", "pss-one", mustJSON(t, commitRequest{Staging: foreign, BlockCount: 1, ExpectedRevision: 2}))
+	if r.status != http.StatusConflict || problemOf(t, r).Code != CodeGenerationConflict {
+		t.Fatalf("foreign parent commit: %d %s", r.status, r.body.String())
+	}
+	r = do(h, "GET", "/v1/dataset", "pss-one", nil)
+	cut = datasetResponse{}
+	decodeJSON(t, r, &cut)
+	if cut.Head == nil || cut.Head.Generation != "gen2" || cut.Head.Group != "g2" || cut.Revision != 2 {
 		t.Fatalf("%+v", cut)
 	}
 }

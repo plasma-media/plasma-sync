@@ -1208,7 +1208,7 @@
     "/v1/dataset/head": {
       "post": {
         "operationId": "post_v1_dataset_head",
-        "description": "CAS publication: 201 fresh, 200 exact current-head retry, 412 revision_mismatch, 409 generation_conflict.",
+        "description": "CAS publication: 201 fresh, 200 exact current-head retry, 412 revision_mismatch, 409 generation_conflict. The parent must be the current head; a publication may switch the dataset's group, and the previous generations stay ancestors.",
         "responses": {
           "200": {
             "description": "An identical retry returned the current publication.",
@@ -2036,7 +2036,7 @@
     "/v1/generations/{generation}/packets/{id}": {
       "put": {
         "operationId": "put_v1_generations__generation__packets__id",
-        "description": "ID is hex SHA-256 of exact body bytes. Required Content-Digest: sha-256=:BASE64:. New packet 201; identical current-generation retry 200; old generation 409 bootstrap_required.",
+        "description": "ID is hex SHA-256 of exact body bytes. Required Content-Digest: sha-256=:BASE64:. New packet 201; identical current-generation retry 200; old generation 409 bootstrap_required, checked before the group so a lagging packet with the old group and the old generation also answers 409 with the current head. A packet whose group differs from the current head's group in the current generation is 400 invalid.",
         "responses": {
           "200": {
             "description": "An identical retry returned the packet's existing sequence number.",
@@ -2381,7 +2381,8 @@
         "type": "object",
         "properties": {
           "group": {
-            "type": "string"
+            "type": "string",
+            "description": "Dataset group of the publication; a commit may switch the dataset's group when the parent is the current head."
           },
           "generation": {
             "type": "string"
