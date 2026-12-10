@@ -134,14 +134,19 @@ func (a *api) putPacket(w http.ResponseWriter, r *http.Request, ctx context.Cont
 		a.internal(w, r, herr)
 		return
 	}
-	if probe.Group != head.GroupID {
-		writeProblem(w, http.StatusBadRequest, CodeInvalid, "packet group must match the dataset group")
-		return
-	}
+	// The generation check runs first (PS-GROUP-2): a lagging TV after a
+	// group switch sends the old group with the old generation, and must
+	// land on bootstrap_required so it re-reads the head, never on a
+	// permanent 400.
 	if generation != head.Generation {
 		// Old generations require bootstrap, including retries after a lost
 		// ACK (22-sync-contract.md:135, plasma-sync-server.md:89).
 		a.writeDatasetProblem(ctx, w, http.StatusConflict, CodeBootstrapRequired, "the generation is not the current head; reconcile first")
+		return
+	}
+	if probe.Group != head.GroupID {
+		// The generation is current, so a foreign group is invalid data.
+		writeProblem(w, http.StatusBadRequest, CodeInvalid, "packet group must match the dataset group")
 		return
 	}
 	// An exact byte-identical retry adds nothing and must keep succeeding

@@ -2036,7 +2036,7 @@
     "/v1/generations/{generation}/packets/{id}": {
       "put": {
         "operationId": "put_v1_generations__generation__packets__id",
-        "description": "ID is hex SHA-256 of exact body bytes. Required Content-Digest: sha-256=:BASE64:. New packet 201; identical current-generation retry 200; old generation 409 bootstrap_required. A packet whose group differs from the current head's group is 400 invalid.",
+        "description": "ID is hex SHA-256 of exact body bytes. Required Content-Digest: sha-256=:BASE64:. New packet 201; identical current-generation retry 200; old generation 409 bootstrap_required, checked before the group so a lagging packet with the old group and the old generation also answers 409 with the current head. A packet whose group differs from the current head's group in the current generation is 400 invalid.",
         "responses": {
           "200": {
             "description": "An identical retry returned the packet's existing sequence number.",
