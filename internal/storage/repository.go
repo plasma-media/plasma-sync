@@ -248,6 +248,8 @@ func nextRevision(ctx context.Context, tx *sql.Tx) (int64, error) {
 // Commit publishes a staging atomically following plasma-sync-server.md §3.2.
 // expected=0 means create only if empty (the empty server has revision 0).
 // Only an exact retry of the current publication bypasses expected revision.
+// A publication continues the chain by parent == head and may carry another
+// group (PS-GROUP): the dataset switches group with the new generation.
 // It returns the current cut revision, including packets appended since
 // publication. ErrRevisionMismatch, ErrGenerationConflict and
 // ErrStagingIncomplete distinguish the §3.2 conflict cases; all wrap
@@ -304,13 +306,15 @@ func (r *Repository) Commit(ctx context.Context, id string, expected int64, bloc
 		return 0, ErrNotFound
 	}
 	// Step 4: the parent must continue the current head; a first publication
-	// requires an empty server, so two simultaneous roots cannot fork.
-	var head, group string
-	err = tx.QueryRowContext(ctx, "SELECT g.id,g.group_id FROM generations g JOIN meta m ON m.key='head' AND m.value=g.id").Scan(&head, &group)
+	// requires an empty server, so two simultaneous roots cannot fork. The
+	// group may change with the publication (PS-GROUP): only the parent chain
+	// is fixed, so a child may carry another group.
+	var head string
+	err = tx.QueryRowContext(ctx, "SELECT g.id FROM generations g JOIN meta m ON m.key='head' AND m.value=g.id").Scan(&head)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
-	if (head != "" && (group != s.GroupID || !s.Parent.Valid || s.Parent.String != head)) || (head == "" && s.Parent.Valid) {
+	if (head != "" && (!s.Parent.Valid || s.Parent.String != head)) || (head == "" && s.Parent.Valid) {
 		return 0, ErrGenerationConflict
 	}
 	// Step 5: all blocks 0..blockCount-1 must be staged.
